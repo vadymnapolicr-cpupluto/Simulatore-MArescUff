@@ -11,6 +11,90 @@ export interface ChangeEntry {
 
 export const CHANGES: ChangeEntry[] = [
   {
+    counter: 52,
+    date: "2026-12-24 13:50",
+    scope: "simulatore",
+    description: "Log prove con PDF/concorso; codice quesito nel recap errori",
+  },
+  {
+    counter: 51,
+    date: "2026-12-24 13:47",
+    scope: "simulatore",
+    description: "Grafico sempre visibile con assi e soglia anche senza prove del concorso",
+  },
+  {
+    counter: 50,
+    date: "2026-12-24 13:46",
+    scope: "simulatore",
+    description: "Grafico home ripulito: assi singoli",
+  },
+  {
+    counter: 49,
+    date: "2026-12-24 13:45",
+    scope: "simulatore",
+    description: "Grafico con assi X/Y, soglia e risultati del concorso selezionato in home, espandibile al tocco",
+  },
+  {
+    counter: 48,
+    date: "2026-12-24 13:41",
+    scope: "simulatore",
+    description: "Home: via parola posti, box equilibrati",
+  },
+  {
+    counter: 47,
+    date: "2026-12-24 13:40",
+    scope: "simulatore",
+    description: "Box concorsi separati con spacing e bordi bianchi",
+  },
+  {
+    counter: 46,
+    date: "2026-12-24 13:40",
+    scope: "simulatore",
+    description: "Grafico: linea media verde solo con più di 3 prove",
+  },
+  {
+    counter: 45,
+    date: "2026-12-24 13:39",
+    scope: "simulatore",
+    description: "Box concorsi più piccolo, attaccato in alto allineato al box punteggio",
+  },
+  {
+    counter: 44,
+    date: "2026-12-24 13:38",
+    scope: "simulatore",
+    description: "Grafico: numeri di riferimento accanto a soglia e media",
+  },
+  {
+    counter: 43,
+    date: "2026-12-24 13:37",
+    scope: "simulatore",
+    description: "Grafico punteggio a linea: punti collegati, soglia tratteggiata per concorso, linea media",
+  },
+  {
+    counter: 42,
+    date: "2026-12-24 13:35",
+    scope: "simulatore",
+    description: "Home: tre concorsi in un unico box",
+  },
+  {
+    counter: 41,
+    date: "2026-12-24 13:34",
+    scope: "simulatore",
+    description: "Home: concorsi senza spacing; box punteggio interattivo (media apre Statistiche, barre aprono la prova)",
+  },
+  {
+    counter: 40,
+    date: "2026-12-24 13:33",
+    scope: "simulatore",
+    description: "Home: punteggio medio e ultime 5 prove uniti in un unico box",
+  },
+  {
+    counter: 39,
+    date: "2026-12-24 13:32",
+    scope: "simulatore",
+    description: "Home: via titolo hero, solo concorsi con posti affiancati al box punteggio medio",
+  },
+  {
     counter: 38,
     date: "2026-12-24 11:43",
     scope: "entrambi",

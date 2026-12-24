@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils"
 import { formatScore } from "./results-screen"
 import { CHANGES, LAST_CHANGE } from "@/lib/quiz/version"
 import { BANDI, type Bando } from "@/lib/quiz/bandi"
+import { categoryOfAttempt, loadThresholds } from "@/lib/quiz/thresholds"
 
 export function HomeScreen({
   attempts,
@@ -60,7 +61,9 @@ export function HomeScreen({
   const [changesOpen, setChangesOpen] = useState(false)
   const [quickLetter, setQuickLetter] = useState<"A" | "M" | "U">("M")
   const [openBando, setOpenBando] = useState<string | null>(null)
-  const recent = [...attempts].sort((a, b) => b.date - a.date).slice(0, 5)
+  const [chartOpen, setChartOpen] = useState(false)
+  const mine = attempts.filter((a) => categoryOfAttempt(a.name) === quickLetter)
+  const recent = [...mine].sort((a, b) => b.date - a.date).slice(0, 5)
   const avgFor = (letter: string, label: string) => {
     const mine = attempts.filter(
       (a) => a.name.includes(label) || new RegExp(`Libretto ${letter}\\d`).test(a.name),
@@ -72,10 +75,10 @@ export function HomeScreen({
   }
   const norm = (a: Attempt) => (a.maxScore ? (a.score / a.maxScore) * 200 : 0)
   const avg = recent.length ? recent.reduce((s, a) => s + norm(a), 0) / recent.length : null
-  const prev5 = [...attempts].sort((a, b) => b.date - a.date).slice(5, 10)
+  const prev5 = [...mine].sort((a, b) => b.date - a.date).slice(5, 10)
   const prevAvg = prev5.length ? prev5.reduce((s, a) => s + norm(a), 0) / prev5.length : null
   const trend = avg !== null && prevAvg !== null ? Math.round((avg - prevAvg) * 10) / 10 : null
-  const best = attempts.length ? Math.max(...attempts.map(norm)) : null
+  const best = mine.length ? Math.max(...mine.map(norm)) : null
   const values = Object.values(progress)
   const correct = values.filter((p) => p.status === "corretta").length
   const wrong = values.filter((p) => p.status === "errata").length
@@ -118,23 +121,16 @@ export function HomeScreen({
       <main className="mx-auto flex max-w-lg flex-col gap-4 px-3 pt-2">
         <section className="relative overflow-hidden rounded-3xl bg-primary p-5 text-primary-foreground shadow-[0_0_40px_-10px] shadow-primary/60">
           <div className="flex gap-4">
-            <div className="flex-1">
-              <h2 className="text-balance text-2xl font-black leading-tight">
-                Concorsi Guardia di Finanza
-              </h2>
-              <p className="mt-2 flex items-center gap-2 font-extrabold opacity-90">
-                <Landmark className="size-5" aria-hidden />
-                G.d.F. · 3 categorie
-              </p>
-              <ul className="mt-3 flex flex-col gap-1.5 text-sm font-bold">
+            <div className="min-w-0 flex-1">
+              <ul className="flex flex-col gap-2 text-[13px] font-bold">
                 {BANDI.map((b) => {
                   const a = avgFor(b.letter, b.categoria.split(" ")[0] === "Allievi" ? "Allievi" : b.categoria)
                   return (
-                    <li key={b.id}>
-                      <button type="button" onClick={() => onCategory(b.letter)} className="flex w-full items-center justify-between gap-2 rounded-xl bg-white/15 px-2.5 py-1.5 text-left">
+                    <li key={b.id} className="flex">
+                      <button type="button" onClick={() => (quickLetter === b.letter ? onCategory(b.letter) : setQuickLetter(b.letter))} className={cn("flex w-full items-center justify-between gap-2 rounded-2xl border-2 px-2.5 py-2 text-left", quickLetter === b.letter ? "border-white bg-white/30" : "border-white/70 bg-white/15")}>
                       <span>{b.categoria}</span>
                       <span className="tabular-nums opacity-90">
-                        {a ? `media ${formatScore(a.score)}/${a.max} · ${a.count} prove` : `${b.posti} posti`}
+                        {a ? `${b.posti} · media ${formatScore(a.score)}/${a.max}` : `${b.posti}`}
                       </span>
                       </button>
                     </li>
@@ -142,27 +138,65 @@ export function HomeScreen({
                 })}
               </ul>
             </div>
-            <div className="flex aspect-square w-36 shrink-0 flex-col self-start rounded-2xl bg-[#dbe7f5] p-3 text-[#14213a]">
+            <div className="flex w-40 shrink-0 flex-col self-start rounded-2xl bg-[#dbe7f5] p-3 text-[#14213a]">
+              <button type="button" onClick={onStats} className="text-left" aria-label="Apri statistiche">
               <p className="text-sm font-black leading-tight text-[#2e6db4]">Punteggio medio</p>
               <p className="text-xs font-bold text-[#5b7295]">ultime 5 prove · su 200</p>
               <p className="mt-2 text-4xl font-black tabular-nums leading-none">
                 {avg === null ? "—" : formatScore(Math.round(avg * 10) / 10)}
               </p>
+              </button>
               {trend !== null && (
                 <p className={cn("mt-1 text-xs font-black tabular-nums", trend >= 0 ? "text-[#1d7a4f]" : "text-[#b3402e]")}>
                   {trend >= 0 ? "▲" : "▼"} {formatScore(Math.abs(trend))} vs prima
                 </p>
               )}
-              {recent.length > 0 && (
-                <div className="mt-auto flex h-7 items-end gap-1 pt-2" aria-hidden>
-                  {[...recent].reverse().map((a) => (
-                    <div key={a.id} className="flex-1 rounded-t bg-[#2e6db4]"
-                      style={{ height: `${Math.max(12, Math.min(100, (norm(a) / 200) * 100))}%` }} />
-                  ))}
-                </div>
-              )}
+              {(() => {
+                const pts = [...recent].reverse()
+                const th = loadThresholds()
+                const W = 136, H = 64, pad = 6, labelW = 24
+                const x = (i: number) => pad + (pts.length === 1 ? (W - labelW) / 2 : (i * (W - labelW - pad * 2)) / (pts.length - 1))
+                const y = (v: number) => H - pad - (Math.min(200, Math.max(0, v)) / 200) * (H - pad * 2)
+                const line = pts.map((a, i) => `${x(i)},${y(norm(a))}`).join(" ")
+                const thVal = th[quickLetter]
+                return (
+                  <svg viewBox={`0 0 ${W} ${H}`} className="mt-2 w-full cursor-pointer" role="img" aria-label="Grafico ultime prove con soglia e media" onClick={() => setChartOpen(true)}>
+                    <line x1={pad} x2={pad} y1={pad} y2={H - pad} stroke="#8aa3c2" strokeWidth="1" />
+                    <line x1={pad} x2={W - labelW} y1={H - pad} y2={H - pad} stroke="#8aa3c2" strokeWidth="1" />
+                    <text x={pad + 1} y={pad + 6} fontSize="7" fontWeight="700" fill="#5b7295">200</text>
+                    <text x={W - labelW - 16} y={H - 1} fontSize="7" fontWeight="700" fill="#5b7295">prove</text>
+                    {avg !== null && mine.length > 3 && <>
+                      <line x1={pad} x2={W - labelW} y1={y(avg)} y2={y(avg)} stroke="#1d9e6c" strokeWidth="1.5" strokeDasharray="2 2" />
+                      <text x={W - labelW + 3} y={y(avg) + 3} fontSize="8" fontWeight="800" fill="#1d9e6c">{formatScore(Math.round(avg))}</text>
+                    </>}
+                    <line x1={pad} x2={W - labelW} y1={y(thVal)} y2={y(thVal)} stroke="#b3402e" strokeWidth="1.5" strokeDasharray="4 3" />
+                    {pts.map((a, i) => (
+                      <circle key={`t${a.id}`} cx={x(i)} cy={y(thVal)} r="2" fill="#b3402e" />
+                    ))}
+                    <text x={W - labelW + 3} y={y(thVal) + 3} fontSize="8" fontWeight="800" fill="#b3402e">{thVal}</text>
+                    <polyline points={line} fill="none" stroke="#2e6db4" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+                    {pts.map((a, i) => (
+                      <circle key={a.id} cx={x(i)} cy={y(norm(a))} r="3.5" fill="#2e6db4" stroke="#fff" strokeWidth="1.2"
+                        className="cursor-pointer" onClick={() => onOpenAttempt?.(a)}>
+                        <title>{a.name}</title>
+                      </circle>
+                    ))}
+                  </svg>
+                )
+              })()}
               {best !== null && (
                 <p className="mt-2 text-xs font-bold text-[#5b7295]">migliore {formatScore(Math.round(best * 10) / 10)}/200</p>
+              )}
+              {recent.length > 0 && (
+                <ul className="mt-2 flex flex-col gap-1 border-t border-[#2e6db4]/20 pt-2">
+                  {recent.map((a) => (
+                    <li key={a.id} onClick={() => onOpenAttempt?.(a)}
+                      className="flex cursor-pointer items-center justify-between gap-1 text-[11px] font-bold">
+                      <span className="truncate">{a.name}</span>
+                      <span className="shrink-0 tabular-nums">{formatScore(a.score)}/{a.maxScore}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
           </div>
@@ -242,28 +276,45 @@ export function HomeScreen({
           </ul>
         </section>
 
-        {recent.length > 0 && (
-          <section className="rounded-3xl bg-card p-5">
-            <h2 className="mb-3 text-lg font-extrabold">Ultime 5 prove</h2>
-            <ul className="flex flex-col gap-2">
-              {recent.map((a) => (
-                <li key={a.id} onClick={() => onOpenAttempt?.(a)} className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-secondary px-4 py-3">
-                  <div className="min-w-0">
-                    <p className="truncate font-bold">{a.name}</p>
-                    <p className="text-xs text-muted-foreground">{new Date(a.date).toLocaleDateString("it-IT")}</p>
-                  </div>
-                  <span
-                    className={cn(
-                      "font-black tabular-nums",
-                      a.score >= a.passThreshold ? "text-success" : "text-warning",
-                    )}
-                  >
-                    {formatScore(a.score)}/{a.maxScore}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
+        {chartOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" onClick={() => setChartOpen(false)}>
+            <div className="w-full max-w-lg rounded-3xl bg-[#dbe7f5] p-5 text-[#14213a]" onClick={(e) => e.stopPropagation()}>
+              <p className="text-lg font-black">Punteggio medio · {BANDI.find((b) => b.letter === quickLetter)?.categoria}</p>
+              <p className="text-sm font-bold text-[#5b7295]">soglia {loadThresholds()[quickLetter]} · media {avg === null ? "—" : formatScore(Math.round(avg * 10) / 10)}/200</p>
+              {recent.length > 0 && (() => {
+                const pts = [...recent].reverse(); const W = 320, H = 180, pad = 28
+                const x = (i: number) => pad + (pts.length === 1 ? (W - pad * 2) / 2 : (i * (W - pad * 2)) / (pts.length - 1))
+                const y = (v: number) => H - pad - (Math.min(200, Math.max(0, v)) / 200) * (H - pad * 2)
+                const thVal = loadThresholds()[quickLetter]
+                return (
+                  <svg viewBox={`0 0 ${W} ${H}`} className="mt-3 w-full" role="img" aria-label="Grafico espanso">
+                    {[0, 50, 100, 150, 200].map((v) => (
+                      <g key={v}>
+                        <line x1={pad} x2={W - 8} y1={y(v)} y2={y(v)} stroke="#b9cbe2" strokeWidth="0.7" />
+                        <text x={2} y={y(v) + 3} fontSize="9" fontWeight="700" fill="#5b7295">{v}</text>
+                      </g>
+                    ))}
+                    <line x1={pad} x2={pad} y1={pad} y2={H - pad} stroke="#8aa3c2" />
+                    <line x1={pad} x2={W - 8} y1={H - pad} y2={H - pad} stroke="#8aa3c2" />
+                    <line x1={pad} x2={W - 8} y1={y(thVal)} y2={y(thVal)} stroke="#b3402e" strokeWidth="2" strokeDasharray="6 4" />
+                    <text x={W - 34} y={y(thVal) - 5} fontSize="11" fontWeight="800" fill="#b3402e">{thVal}</text>
+                    {avg !== null && mine.length > 3 && <>
+                      <line x1={pad} x2={W - 8} y1={y(avg)} y2={y(avg)} stroke="#1d9e6c" strokeWidth="2" strokeDasharray="3 3" />
+                      <text x={W - 34} y={y(avg) - 5} fontSize="11" fontWeight="800" fill="#1d9e6c">{formatScore(Math.round(avg))}</text>
+                    </>}
+                    <polyline points={pts.map((a, i) => `${x(i)},${y(norm(a))}`).join(" ")} fill="none" stroke="#2e6db4" strokeWidth="2.5" strokeLinejoin="round" />
+                    {pts.map((a, i) => (
+                      <g key={a.id}>
+                        <circle cx={x(i)} cy={y(norm(a))} r="5" fill="#2e6db4" stroke="#fff" strokeWidth="1.5" className="cursor-pointer" onClick={() => { setChartOpen(false); onOpenAttempt?.(a) }} />
+                        <text x={x(i) - 8} y={H - 8} fontSize="9" fontWeight="700" fill="#5b7295">{new Date(a.date).toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })}</text>
+                      </g>
+                    ))}
+                  </svg>
+                )
+              })()}
+              <button type="button" onClick={() => setChartOpen(false)} className="mt-4 w-full rounded-full bg-primary py-3 font-black text-primary-foreground">Chiudi</button>
+            </div>
+          </div>
         )}
       </main>
     </div>

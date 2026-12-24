@@ -4,6 +4,7 @@ import { BarChart3, Clock, History, Trash2, TrendingUp } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { formatDuration } from "@/lib/quiz/engine"
 import { SUBJECTS } from "@/lib/quiz/subjects"
+import { categoryOfAttempt } from "@/lib/quiz/thresholds"
 import type { Attempt } from "@/lib/quiz/types"
 import { cn } from "@/lib/utils"
 import { Section, Segmented, TopBar } from "./primitives"
@@ -157,6 +158,7 @@ export function StatsScreen({
                   <div className="min-w-0">
                     <p className="truncate font-extrabold">{a.name}</p>
                     <p className="text-xs text-muted-foreground">
+                      {a.name.match(/Libretto ([AMU]\d{2})/) ? `PDF ${a.name.match(/Libretto ([AMU]\d{2})/)![1]} · ` : categoryOfAttempt(a.name) ? `${{ A: "Allievi", M: "Marescialli", U: "Ufficiali" }[categoryOfAttempt(a.name)!]} · ` : ""}
                       {new Date(a.date).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })} ·{" "}
                       {formatDuration(a.durationMs)}
                     </p>

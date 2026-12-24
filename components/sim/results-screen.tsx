@@ -123,7 +123,7 @@ export function ResultsScreen({
               return (
                 <li key={r.questionId} className="rounded-2xl bg-secondary p-4">
                   <p className="mb-2 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
-                    {SUBJECT_LABEL[q.subject]} · {q.difficulty}
+                    {q.code ? `${q.code} · ` : ""}{SUBJECT_LABEL[q.subject]} · {q.difficulty}
                     {r.doubt && <Flag className="size-3.5 text-warning" aria-label="Dubbi" />}
                   </p>
                   <p className="font-bold">{q.text}</p>
