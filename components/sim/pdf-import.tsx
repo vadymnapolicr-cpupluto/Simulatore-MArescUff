@@ -3,7 +3,7 @@
 import { FileText, Filter, Settings2, Sparkles, Trash2 } from "lucide-react"
 import { PDFDocument } from "pdf-lib"
 import { useId, useMemo, useState } from "react"
-import { inferPdfNumber } from "@/lib/quiz/codes"
+import { formatQuestionCode, inferPdfFileCode, inferPdfNumber } from "@/lib/quiz/codes"
 import { clearFinishedJobs, useJobs } from "@/lib/quiz/jobs"
 import { parseExcludedPages } from "@/lib/quiz/pdf-split"
 import { createSimulation, runAiExtraction } from "@/lib/quiz/pipeline"
@@ -49,8 +49,13 @@ export function PdfImport() {
     if (!f) return
     const base = f.name.replace(/\.pdf$/i, "")
     setName(base)
-    const inferred = inferPdfNumber(base)
-    update({ pdfNumber: inferred })
+    // Dal nome del file: ultima lettera = ruolo (U/A/M), numero prima della
+    // lettera = numero PDF. Es. libretto2U.pdf -> U02N01, libretto10A -> A10N01.
+    const detected = inferPdfFileCode(f.name)
+    update({
+      ...(detected.role ? { role: detected.role } : {}),
+      ...(detected.pdfNumber ? { pdfNumber: detected.pdfNumber } : {}),
+    })
     try {
       const buffer = await f.arrayBuffer()
       const doc = await PDFDocument.load(buffer, { ignoreEncryption: true })
@@ -196,9 +201,15 @@ export function PdfImport() {
           />
         </label>
         <p className="col-span-2 text-[11px] font-semibold text-accent-foreground">
-          Codice quesiti generato:{" "}
-          <span className="font-mono font-black">{settings.role}{String(settings.pdfNumber).padStart(2, "0")}N01</span>,{" "}
-          <span className="font-mono font-black">{settings.role}{String(settings.pdfNumber).padStart(2, "0")}N02</span>...
+          Codice quesiti generato dal nome del PDF (ultima lettera + numero prima della lettera):{" "}
+          <span className="font-mono font-black">{formatQuestionCode(settings.role, settings.pdfNumber, 1)}</span>,{" "}
+          <span className="font-mono font-black">{formatQuestionCode(settings.role, settings.pdfNumber, 2)}</span>...{" "}
+          {file && (
+            <>
+              per <span className="font-mono">{file.name}</span>
+            </>
+          )}
+          . Le figure/tabelle dei quesiti visivi vengono copiate automaticamente dal PDF (QR esclusi).
         </p>
       </div>
 

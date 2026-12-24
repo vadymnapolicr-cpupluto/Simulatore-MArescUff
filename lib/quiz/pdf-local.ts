@@ -14,6 +14,8 @@ export interface LocalQuestion {
   options: string[]
   band: { top: number; bottom: number }
   figures: Box[]
+  /** Riquadro del QR code del quesito, se presente. */
+  qrBox?: Box
   warnings: string[]
 }
 
@@ -36,7 +38,21 @@ const NUMBER_RE = /^\s*(\d{1,3})\s*[).]\s*([\s\S]*)$/
 const OPTION_RE = /^\s*([a-eA-E])\s*\)\s*([\s\S]*)$/
 const INLINE_OPTION_SPLIT = /\s+(?=[a-eA-E]\)\s)/
 const HEADER_RE = /LIBRETTO\s+TIPO|^Pagina\s+\d+\s+di\s+\d+$|^\d+\s*\/\s*\d+$/i
-const FIGURE_HINT_RE = /\b(figur[ae]|tabell[ae]|grafic[oi]|immagin[ei]|schema|disegno|diagramma|osservand[oa])\b/i
+/**
+ * Quesiti che non si possono svolgere senza vedere il libretto: figure,
+ * tabelle, cubi, frammenti, proporzioni tra figure, gruppi di elementi,
+ * serie di simboli, diagrammi insiemistici, ecc. (es. libretto2U n. 74,
+ * 77, 79, 80, 82, 90-100). In questi casi la figura va copiata dal PDF.
+ */
+const FIGURE_HINT_RE =
+  /\b(figur[ae]|tabell[ae]|grafic[oi]|immagin[ei]|schema|disegn[oi]|diagramm[ai]|osservand[oa]|cubo|framment[oi]|proporzione|a lato|gruppo [ab]\b|elementi mancano|insiemistic\w*|clessidre|sveglie|teste (bianche|nere)|nuvolette|cuore e della stella|punti interrogativi|completa la proporzione|integra la serie|elemento mancante|abbinate|analogia|matrice|simbol[oi]|sequenza di (figure|simboli|elementi)|serie di (figure|simboli|elementi))\b/i
+
+export function needsVisual(text: string, options: string[] = []): boolean {
+  if (FIGURE_HINT_RE.test(text)) return true
+  // Risposte vuote o ridotte alla sola lettera: le opzioni sono figure.
+  const meaningful = options.filter((o) => o.trim().length > 2)
+  return options.length >= 2 && meaningful.length < options.length
+}
 
 export async function loadPdf(data: ArrayBuffer | Uint8Array): Promise<PDFDocumentProxy> {
   const pdfjs = await import("pdfjs-dist")
@@ -89,6 +105,22 @@ const mul = (m: Matrix, c: Matrix): Matrix => [
   m[4] * c[1] + m[5] * c[3] + c[5],
 ]
 
+/**
+ * Geometria logica della pagina (come la si vede): alcuni libretti sono
+ * file verticali con contenuto ruotato di 90°. Tutte le coordinate interne
+ * (testo, figure, bande) sono in questo sistema, con y verso l'alto.
+ */
+export function pageGeometry(page: PDFPageProxy) {
+  const vp = page.getViewport({ scale: 1 })
+  const toLogical = (x: number, y: number): [number, number] => {
+    const t = vp.transform
+    const vx = x * t[0] + y * t[2] + t[4]
+    const vy = x * t[1] + y * t[3] + t[5]
+    return [vx, vp.height - vy]
+  }
+  return { width: vp.width, height: vp.height, toLogical }
+}
+
 async function findImages(page: PDFPageProxy): Promise<Box[]> {
   const pdfjs = await import("pdfjs-dist")
   const OPS = pdfjs.OPS
@@ -113,12 +145,13 @@ async function findImages(page: PDFPageProxy): Promise<Box[]> {
       fn === OPS.paintImageMaskXObject ||
       fn === OPS.paintImageXObjectRepeat
     ) {
+      const geo = pageGeometry(page)
       const pts = [
         [0, 0],
         [1, 0],
         [0, 1],
         [1, 1],
-      ].map(([x, y]) => [x * ctm[0] + y * ctm[2] + ctm[4], x * ctm[1] + y * ctm[3] + ctm[5]])
+      ].map(([x, y]) => geo.toLogical(x * ctm[0] + y * ctm[2] + ctm[4], x * ctm[1] + y * ctm[3] + ctm[5]))
       const xs = pts.map((p) => p[0])
       const ys = pts.map((p) => p[1])
       boxes.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) })
@@ -129,21 +162,25 @@ async function findImages(page: PDFPageProxy): Promise<Box[]> {
 
 export async function parsePage(doc: PDFDocumentProxy, pageNum: number): Promise<LocalPageResult> {
   const page = await doc.getPage(pageNum)
-  const [vx0, vy0, vx1, vy1] = page.view
-  const W = vx1 - vx0
-  const H = vy1 - vy0
+  const geo = pageGeometry(page)
+  const vx0 = 0
+  const vy0 = 0
+  const vy1 = geo.height
+  const W = geo.width
+  const H = geo.height
   const tc = await page.getTextContent()
 
   const rawItems: Item[] = []
   for (const it of tc.items) {
     if (!("str" in it) || !it.str.trim()) continue
-    const item = { str: it.str, x: it.transform[4], y: it.transform[5], w: it.width, h: it.height || 8 }
+    const [lx, ly] = geo.toLogical(it.transform[4], it.transform[5])
+    const item = { str: it.str, x: lx, y: ly, w: it.width, h: it.height || 8 }
     if (HEADER_RE.test(item.str.trim())) continue
     if (item.y > vy1 - H * 0.04 || item.y < vy0 + H * 0.03) continue
     rawItems.push(item)
   }
 
-  const images = await findImages(page)
+  const images = await findImages(page).catch(() => [] as Box[])
   const scanned = rawItems.length < 5 || images.some((b) => b.x1 - b.x0 > W * 0.85 && b.y1 - b.y0 > H * 0.85)
 
   // Question markers: "N)" either alone or followed by text, in the left part of the page.
@@ -172,12 +209,22 @@ export async function parsePage(doc: PDFDocumentProxy, pageNum: number): Promise
   for (const m of markers) if (!qMarkers.includes(m)) items.push(m)
 
   const marginX = qMarkers.length ? Math.min(...qMarkers.map((m) => m.x)) : vx0 + W * 0.05
+  // QR code: immagini quadrate nella colonna di sinistra.
+  const qrBoxes = images.filter((b) => {
+    const w = b.x1 - b.x0
+    const h = b.y1 - b.y0
+    return b.x0 < vx0 + W * 0.12 && Math.abs(w - h) < w * 0.15 && w >= 12 && w < W * 0.09
+  })
   const figures = images.filter((b) => {
     const w = b.x1 - b.x0
     const h = b.y1 - b.y0
     if (w < 12 || h < 12) return false
     if (w > W * 0.85 && h > H * 0.85) return false
-    return b.x1 > marginX + 5 // QR codes sit in the left margin
+    // I QR code stanno nella colonna di sinistra, prima del numero del
+    // quesito: non sono figure e non vanno mai copiati nel quesito.
+    if (b.x1 <= marginX + 5) return false
+    if (b.x0 < vx0 + W * 0.12 && Math.abs(w - h) < w * 0.15 && w < W * 0.09) return false
+    return true
   })
 
   const questions: LocalQuestion[] = qMarkers.map((mk, i) => {
@@ -195,8 +242,10 @@ export async function parsePage(doc: PDFDocumentProxy, pageNum: number): Promise
         const charW = it.w / Math.max(1, it.str.length)
         const cut = it.str.length - m[2].length
         starts.push({ ...it, letter, rest: m[2], x: it.x })
-        if (m[2].trim()) plain.push({ ...it, str: m[2], x: it.x + cut * charW + 0.01, w: m[2].length * charW })
-        ;(plain[plain.length - 1] as Item & { owner?: number }).owner = m[2].trim() ? starts.length - 1 : undefined
+        if (m[2].trim()) {
+          plain.push({ ...it, str: m[2], x: it.x + cut * charW + 0.01, w: m[2].length * charW })
+          ;(plain[plain.length - 1] as Item & { owner?: number }).owner = starts.length - 1
+        }
       } else plain.push(it)
     }
 
@@ -225,19 +274,28 @@ export async function parsePage(doc: PDFDocumentProxy, pageNum: number): Promise
     const options = order.map((o) => joinText(groups[o.idx]))
     const text = joinText(qText)
 
-    const qFigures = figures.filter((f) => {
-      const cy = (f.y0 + f.y1) / 2
-      return cy <= top && cy > bottom
-    })
+    const qFigures = figures
+      .filter((f) => {
+        // Assegna la figura alla riga con cui si sovrappone di più in
+        // verticale: le figure alte (tabelle, cubi) possono superare il
+        // centro della riga senza appartenere al quesito successivo.
+        const overlap = Math.min(f.y1, top) - Math.max(f.y0, bottom)
+        return overlap > Math.min(f.y1 - f.y0, top - bottom) * 0.35
+      })
+      .sort((a, b) => a.x0 - b.x0 || b.y1 - a.y1)
 
     const warnings: string[] = []
     if (options.length < 2) warnings.push("Risposte non trovate")
     else if (order.some((o, k) => o.letter !== k)) warnings.push("Lettere delle risposte non consecutive")
     if (options.some((o) => !o)) warnings.push("Una risposta è vuota")
     if (!text) warnings.push("Testo domanda vuoto")
-    if (!qFigures.length && FIGURE_HINT_RE.test(text)) warnings.push("Cita una figura/tabella ma nessuna immagine trovata")
+    if (!qFigures.length && needsVisual(text, options))
+      warnings.push("Cita una figura/tabella ma nessuna immagine trovata")
 
-    return { number: mk.num, page: pageNum, text, options, band: { top, bottom }, figures: qFigures, warnings }
+    const qrBox = qrBoxes
+      .filter((b) => Math.min(b.y1, top) - Math.max(b.y0, bottom) > (b.y1 - b.y0) * 0.4)
+      .sort((a, b) => b.y1 - a.y1)[0]
+    return { number: mk.num, page: pageNum, text, options, band: { top, bottom }, figures: qFigures, qrBox, warnings }
   })
 
   page.cleanup()
@@ -249,7 +307,7 @@ export async function renderRegion(
   doc: PDFDocumentProxy,
   pageNum: number,
   regions: Box[],
-  { scale = 2.5, pad = 4, maxWidth = 1100 } = {},
+  { scale = 2.5, pad = 4, maxWidth = 1100, trim = false } = {},
 ): Promise<string[]> {
   const page = await doc.getPage(pageNum)
   const viewport = page.getViewport({ scale })
@@ -260,7 +318,9 @@ export async function renderRegion(
   ctx.fillStyle = "#fff"
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   await page.render({ canvasContext: ctx, viewport, canvas }).promise
-  const [vx0, , , vy1] = page.view
+  const geo = pageGeometry(page)
+  const vx0 = 0
+  const vy1 = geo.height
   const out = regions.map((r) => {
     const x = Math.max(0, (r.x0 - pad - vx0) * scale)
     const y = Math.max(0, (vy1 - r.y1 - pad) * scale)
@@ -270,8 +330,46 @@ export async function renderRegion(
     const crop = document.createElement("canvas")
     crop.width = Math.max(1, Math.round(w * ratio))
     crop.height = Math.max(1, Math.round(h * ratio))
-    crop.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, crop.width, crop.height)
-    return crop.toDataURL("image/jpeg", 0.85)
+    const cropCtx = crop.getContext("2d")!
+    cropCtx.fillStyle = "#fff"
+    cropCtx.fillRect(0, 0, crop.width, crop.height)
+    cropCtx.drawImage(canvas, x, y, w, h, 0, 0, crop.width, crop.height)
+    if (!trim) return crop.toDataURL("image/jpeg", 0.85)
+    // Ritaglio dei bordi bianchi: nelle celle delle risposte la figura sta
+    // spesso solo in alto e il resto è vuoto (es. libretto2U n. 74).
+    const data = cropCtx.getImageData(0, 0, crop.width, crop.height).data
+    let minX = crop.width
+    let minY = crop.height
+    let maxX = -1
+    let maxY = -1
+    // Ignora la cornice esterna: sono i bordi della tabella, non la figura.
+    const frameX = Math.max(2, Math.round(crop.width * 0.035))
+    const frameY = Math.max(2, Math.round(crop.height * 0.035))
+    for (let py = frameY; py < crop.height - frameY; py++) {
+      for (let px = frameX; px < crop.width - frameX; px++) {
+        const i = (py * crop.width + px) * 4
+        if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) {
+          if (px < minX) minX = px
+          if (px > maxX) maxX = px
+          if (py < minY) minY = py
+          if (py > maxY) maxY = py
+        }
+      }
+    }
+    if (maxX < 0) return crop.toDataURL("image/jpeg", 0.85)
+    const margin = 8
+    const tx = Math.max(0, minX - margin)
+    const ty = Math.max(0, minY - margin)
+    const tw = Math.min(crop.width - tx, maxX - minX + 1 + margin * 2)
+    const th = Math.min(crop.height - ty, maxY - minY + 1 + margin * 2)
+    const trimmed = document.createElement("canvas")
+    trimmed.width = tw
+    trimmed.height = th
+    const trimmedCtx = trimmed.getContext("2d")!
+    trimmedCtx.fillStyle = "#fff"
+    trimmedCtx.fillRect(0, 0, tw, th)
+    trimmedCtx.drawImage(crop, tx, ty, tw, th, 0, 0, tw, th)
+    return trimmed.toDataURL("image/jpeg", 0.88)
   })
   page.cleanup()
   return out
@@ -286,22 +384,65 @@ export function unionBox(boxes: Box[]): Box {
   }
 }
 
-/** Full-width crop of a question band (useful for vector figures not detected as images). */
+/**
+ * Ritaglio dell'intera riga del quesito, dal numero alle risposte, senza la
+ * colonna dei QR code. Serve per le figure vettoriali/disegnate che non sono
+ * immagini incorporate nel PDF e per le opzioni fatte di sole figure.
+ */
 export async function bandBox(doc: PDFDocumentProxy, pageNum: number, band: { top: number; bottom: number }) {
   const page = await doc.getPage(pageNum)
-  const [vx0, , vx1] = page.view
-  const W = vx1 - vx0
-  return { x0: vx0 + W * 0.03, x1: vx1 - W * 0.02, y0: band.bottom, y1: band.top } satisfies Box
+  const geo = pageGeometry(page)
+  const W = geo.width
+  return { x0: W * 0.095, x1: W - W * 0.02, y0: band.bottom, y1: band.top } satisfies Box
 }
 
 /** Converts a Gemini [ymin, xmin, ymax, xmax] 0-1000 box to PDF points. */
 export async function normalizedToBox(doc: PDFDocumentProxy, pageNum: number, b: number[]): Promise<Box | null> {
   if (b.length !== 4 || b.some((n) => !Number.isFinite(n))) return null
   const page = await doc.getPage(pageNum)
-  const [vx0, vy0, vx1, vy1] = page.view
-  const W = vx1 - vx0
-  const H = vy1 - vy0
+  const geo = pageGeometry(page)
+  const vx0 = 0
+  const vy0 = 0
+  const vy1 = geo.height
+  const W = geo.width
+  const H = geo.height
   const [ymin, xmin, ymax, xmax] = b.map((n) => Math.min(1000, Math.max(0, n)) / 1000)
   if (xmax <= xmin || ymax <= ymin) return null
   return { x0: vx0 + xmin * W, x1: vx0 + xmax * W, y0: vy1 - ymax * H, y1: vy1 - ymin * H }
+}
+
+/**
+ * Legge il QR code di un quesito (formato "libretto#numero#uuid").
+ * L'UUID è la chiave del quesito nella banca dati: nel simulatore serve
+ * ad agganciare la soluzione incorporata, anche se il quesito cambia
+ * posizione o libretto.
+ */
+export async function decodeQr(doc: PDFDocumentProxy, pageNum: number, box: Box): Promise<string | null> {
+  try {
+    const jsQR = (await import("jsqr")).default
+    const page = await doc.getPage(pageNum)
+    const scale = 6
+    const viewport = page.getViewport({ scale })
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.ceil(viewport.width)
+    canvas.height = Math.ceil(viewport.height)
+    const ctx = canvas.getContext("2d")!
+    ctx.fillStyle = "#fff"
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    await page.render({ canvasContext: ctx, viewport, canvas }).promise
+    const geo = pageGeometry(page)
+    const vx0 = 0
+    const vy1 = geo.height
+    const pad = 6
+    const x = Math.max(0, Math.floor((box.x0 - pad - vx0) * scale))
+    const y = Math.max(0, Math.floor((vy1 - box.y1 - pad) * scale))
+    const w = Math.min(canvas.width - x, Math.ceil((box.x1 - box.x0 + pad * 2) * scale))
+    const h = Math.min(canvas.height - y, Math.ceil((box.y1 - box.y0 + pad * 2) * scale))
+    const img = ctx.getImageData(x, y, w, h)
+    const code = jsQR(img.data, w, h)
+    page.cleanup()
+    return code?.data ?? null
+  } catch {
+    return null
+  }
 }

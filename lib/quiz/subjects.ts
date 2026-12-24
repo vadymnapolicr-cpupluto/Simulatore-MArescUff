@@ -7,6 +7,7 @@ export const SUBJECTS: { id: SubjectId; label: string; short: string }[] = [
   { id: "civica", label: "Educazione civica", short: "Civica" },
   { id: "inglese", label: "Inglese", short: "Inglese" },
   { id: "informatica", label: "Informatica", short: "Informatica" },
+  { id: "geografia", label: "Geografia", short: "Geografia" },
 ]
 
 export const SUBJECT_LABEL = Object.fromEntries(SUBJECTS.map((s) => [s.id, s.label])) as Record<
@@ -26,6 +27,7 @@ export const OFFICIAL_DISTRIBUTION: Record<SubjectId, number> = {
   civica: 10,
   inglese: 10,
   informatica: 10,
+  geografia: 0,
 }
 
 export const OFFICIAL_CONFIG: QuizConfig = {
@@ -60,7 +62,7 @@ export const PRESETS: { id: string; label: string; description: string; config: 
       ...OFFICIAL_CONFIG,
       name: "Allenamento rapido",
       official: false,
-      subjects: { logica: 7, italiano: 5, storia: 2, civica: 2, inglese: 2, informatica: 2 },
+      subjects: { logica: 7, italiano: 5, storia: 2, civica: 2, inglese: 2, informatica: 2, geografia: 0 },
       timeMode: "personalizzato",
       totalMinutes: 20,
       passThreshold: 26,
@@ -74,7 +76,7 @@ export const PRESETS: { id: string; label: string; description: string; config: 
       ...OFFICIAL_CONFIG,
       name: "Solo difficili",
       official: false,
-      subjects: { logica: 10, italiano: 8, storia: 3, civica: 3, inglese: 3, informatica: 3 },
+      subjects: { logica: 10, italiano: 8, storia: 3, civica: 3, inglese: 3, informatica: 3, geografia: 0 },
       difficultyMode: "solo-difficili",
       hardPercent: 100,
       timeMode: "per-domanda",
@@ -90,7 +92,7 @@ export const PRESETS: { id: string; label: string; description: string; config: 
       ...OFFICIAL_CONFIG,
       name: "Studio libero",
       official: false,
-      subjects: { logica: 5, italiano: 5, storia: 2, civica: 2, inglese: 2, informatica: 2 },
+      subjects: { logica: 5, italiano: 5, storia: 2, civica: 2, inglese: 2, informatica: 2, geografia: 0 },
       timeMode: "illimitato",
       mode: "esercizio",
       passThreshold: 23,

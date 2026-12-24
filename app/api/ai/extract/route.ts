@@ -16,8 +16,19 @@ const schema = z.object({
       risposte: z.array(z.string()).min(2),
       corretta: z.string().describe("Lettera A, B, C o D"),
       materia: z.enum(["logica", "italiano", "storia", "civica", "inglese", "informatica"]),
-      difficolta: z.enum(["facile", "difficile"]),
-      figura: z.array(z.number()).nullable().describe("[ymin, xmin, ymax, xmax] 0-1000 oppure null"),
+      difficolta: z.enum(["facile", "difficile"]).describe("Solo facile o difficile; medio = facile"),
+      argomento: z.string().nullable().describe("2-4 parole"),
+      spiegazione: z.string().nullable().describe("1-3 frasi che giustificano la risposta corretta"),
+      figura: z
+        .array(z.number())
+        .nullable()
+        .describe(
+          "[ymin, xmin, ymax, xmax] 0-1000 di tutta la parte visiva (figura/tabella e figure delle opzioni), esclusa la colonna QR a sinistra; null se non c'è",
+        ),
+      avvisi: z
+        .array(z.string())
+        .nullable()
+        .describe("Cosa non è stato possibile convertire fedelmente; mai inventare. [] se tutto a posto"),
     }),
   ),
 })
@@ -39,7 +50,17 @@ export async function POST(req: Request) {
   const resolved = resolveModel(form.get("apiKey"), form.get("model"))
   if (!resolved) return Response.json({ error: "Inserisci la chiave Gemini nelle impostazioni." }, { status: 401 })
 
-  const prompt = String(form.get("prompt") ?? "").trim() || DEFAULT_EXTRACT_PROMPT
+  const userPrompt = String(form.get("prompt") ?? "").trim() || DEFAULT_EXTRACT_PROMPT
+  // Regole non negoziabili, anche se in archivio c'è un prompt vecchio/salvato.
+  const prompt = `${userPrompt}
+
+Regole obbligatorie finali:
+- materia SOLO tra: logica, italiano, storia, civica, inglese, informatica.
+- difficolta SOLO "facile" o "difficile" (ciò che tende a medio = "facile").
+- numero = numero originale del quesito nel file; l'app genera il codice dal nome del PDF (es. libretto2U.pdf -> U02N01, U02N02...).
+- figura: riquadro di tutta la parte visiva necessaria, comprese le figure nelle risposte, esclusa sempre la colonna dei QR code a sinistra; null se il quesito è solo testuale.
+- Se le risposte sono figure senza testo: risposte = ["Figura A", "Figura B", "Figura C", "Figura D"].
+- Non inventare mai niente: se un quesito non riesci a convertirlo, dillo in avvisi.`
   const started = Date.now()
 
   try {

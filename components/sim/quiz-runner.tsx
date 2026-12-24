@@ -1,11 +1,13 @@
 "use client"
 
-import { Check, ChevronLeft, ChevronRight, Flag, LayoutGrid, Pause, SplitSquareHorizontal, X } from "lucide-react"
+import { Check, ChevronLeft, ChevronRight, Code2, Flag, LayoutGrid, Pause, SplitSquareHorizontal, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { formatDuration, timeLimitMs } from "@/lib/quiz/engine"
 import { SUBJECT_LABEL } from "@/lib/quiz/subjects"
 import type { AnswerState, Question, QuizSession } from "@/lib/quiz/types"
 import { cn } from "@/lib/utils"
+import { QuestionImages } from "./question-images"
+import { loadFigure } from "@/lib/quiz/default-questions"
 
 const LETTERS = ["A", "B", "C", "D", "E", "F"]
 
@@ -16,11 +18,13 @@ export function QuizRunner({
   bankById,
   onFinish,
   onCancel,
+  onFixAnswer,
 }: {
   session: QuizSession
   bankById: Map<string, Question>
-  onFinish: (answers: Record<string, AnswerState>, durationMs: number) => void
+  onFinish: (answers: Record<string, AnswerState>, durationMs: number, fixedCorrect?: Record<string, number>) => void
   onCancel: () => void
+  onFixAnswer?: (q: Question, correctIndex: number) => void
 }) {
   const questions = useMemo(
     () =>
@@ -40,6 +44,11 @@ export function QuizRunner({
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [candidateMode, setCandidateMode] = useState(false)
   const [elapsed, setElapsed] = useState(0)
+  const [devMode, setDevMode] = useState(false)
+  const [pinOpen, setPinOpen] = useState(false)
+  const [pinValue, setPinValue] = useState("")
+  const [pinError, setPinError] = useState(false)
+  const [fixedCorrect, setFixedCorrect] = useState<Record<string, number>>({})
 
   const elapsedRef = useRef(0)
   const lastTickRef = useRef<number | null>(null)
@@ -47,6 +56,15 @@ export function QuizRunner({
   const finishedRef = useRef(false)
 
   const current = questions[index]
+  const [fetchedOptionImages, setFetchedOptionImages] = useState<(string | null)[]>([])
+  useEffect(() => {
+    setFetchedOptionImages([])
+    if (current && !current.q.optionImages?.some(Boolean) && current.q.code) {
+      void loadFigure(current.q.code).then((f) => setFetchedOptionImages(f?.optionImages ?? []))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.q.id])
+  const optionImage = (orig: number) => current?.q.optionImages?.[orig] ?? fetchedOptionImages[orig]
   const currentAnswer = answers[current?.q.id] ?? emptyAnswer()
 
   const commitQuestionTime = useCallback(() => {
@@ -69,8 +87,8 @@ export function QuizRunner({
       const a = final[current.q.id] ?? emptyAnswer()
       final[current.q.id] = { ...a, timeSpentMs: a.timeSpentMs + Math.max(0, spent) }
     }
-    onFinish(final, elapsedRef.current)
-  }, [answers, current, onFinish])
+    onFinish(final, elapsedRef.current, fixedCorrect)
+  }, [answers, current, onFinish, fixedCorrect])
 
   useEffect(() => {
     if (paused) {
@@ -96,9 +114,11 @@ export function QuizRunner({
   const goTo = (i: number) => {
     if (i < 0 || i >= total) return
     commitQuestionTime()
+    setDevMode(false)
     setIndex(i)
     setCandidateMode(false)
     setGridOpen(false)
+    window.scrollTo(0, 0)
   }
 
   const patchAnswer = (patch: Partial<AnswerState>) => {
@@ -106,7 +126,8 @@ export function QuizRunner({
     setAnswers((prev) => ({ ...prev, [current.q.id]: { ...(prev[current.q.id] ?? emptyAnswer()), ...patch } }))
   }
 
-  const locked = exercise && currentAnswer.selected !== null
+  const effectiveCorrect = current ? (fixedCorrect[current.q.id] ?? current.q.correctIndex) : -1
+  const locked = exercise && currentAnswer.selected !== null && !devMode
 
   const onOption = (originalIndex: number) => {
     if (locked) return
@@ -139,18 +160,30 @@ export function QuizRunner({
   return (
     <div className="min-h-dvh pb-36">
       <header className="sticky top-0 z-20 bg-background/90 px-3 pb-3 pt-[max(env(safe-area-inset-top),0.75rem)] backdrop-blur">
-        <div className="mx-auto flex max-w-lg items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-lg items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setPaused(true)}
-            className="rounded-full bg-secondary px-6 py-3 text-lg font-black text-destructive"
+            className="shrink-0 rounded-full bg-secondary px-4 py-3 font-black text-destructive"
           >
             Annulla
           </button>
           <button
             type="button"
+            aria-pressed={devMode}
+            title="Modalità sviluppatore: cambia la risposta corretta durante il test"
+            onClick={() => {
+              if (devMode) { setDevMode(false); return }
+              { setPinValue(""); setPinError(false); setPinOpen(true) }
+            }}
+            className={cn("flex shrink-0 items-center gap-1.5 rounded-full px-3 py-3 text-sm font-black", devMode ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground")}
+          >
+            <Code2 className="size-4" aria-hidden /> Dev
+          </button>
+          <button
+            type="button"
             onClick={() => setConfirmOpen(true)}
-            className="flex items-center gap-2 rounded-full bg-primary px-6 py-3 text-lg font-black text-primary-foreground shadow-[0_0_24px_-6px] shadow-primary/70"
+            className="flex shrink-0 items-center gap-2 rounded-full bg-primary px-4 py-3 font-black text-primary-foreground shadow-[0_0_24px_-6px] shadow-primary/70"
           >
             <Check className="size-5" strokeWidth={3} aria-hidden />
             Consegna
@@ -158,8 +191,28 @@ export function QuizRunner({
         </div>
       </header>
 
+      {pinOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" role="dialog" aria-modal="true" aria-label="PIN Dev">
+          <div className="w-full max-w-sm rounded-3xl bg-background p-6">
+            <p className="text-lg font-black">PIN Dev</p>
+            <input value={pinValue} onChange={(e) => {
+                const v = e.target.value.replace(/\D/g, "").slice(0, 8)
+                setPinValue(v); setPinError(false)
+                const current = localStorage.getItem("gdf-dev-pin-v2") ? localStorage.getItem("gdf-dev-pin") : "13593"
+                if (v === current) { setDevMode(true); setPinOpen(false) }
+                else if (current && v.length >= current.length) setPinError(true)
+              }}
+              inputMode="numeric" type="password" autoFocus placeholder="PIN"
+              className="mt-4 w-full rounded-2xl bg-secondary px-4 py-3 text-center text-2xl font-black tracking-[0.4em] outline-none" />
+            {pinError && <p className="mt-2 text-sm font-bold text-destructive">PIN errato</p>}
+            <div className="mt-5 flex gap-3">
+              <button type="button" onClick={() => setPinOpen(false)} className="flex-1 rounded-full bg-secondary py-3 font-black">Annulla</button>
+            </div>
+          </div>
+        </div>
+      )}
       <main className="mx-auto flex max-w-lg flex-col gap-3 px-3">
-        <section className="rounded-3xl bg-[#171a3a] p-5" aria-label="Avanzamento">
+        <section className="rounded-3xl bg-secondary p-5" aria-label="Avanzamento">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs font-extrabold uppercase tracking-widest text-muted-foreground">
@@ -198,7 +251,7 @@ export function QuizRunner({
           onClick={() => setGridOpen(true)}
           className="flex items-center gap-3 rounded-3xl border border-border bg-card p-3 text-left"
         >
-          <span className="flex size-11 items-center justify-center rounded-xl bg-muted text-[#8ea2e8]">
+          <span className="flex size-11 items-center justify-center rounded-xl bg-muted text-accent-foreground">
             <LayoutGrid className="size-5" aria-hidden />
           </span>
           <span className="flex-1">
@@ -215,9 +268,11 @@ export function QuizRunner({
           <ChevronRight className="size-5 text-primary" aria-hidden />
         </button>
 
-        {current.q.image && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={current.q.image} alt="Immagine della domanda" className="mx-auto max-h-64 rounded-xl bg-white" />
+        <QuestionImages question={current.q} imgClassName="max-h-80" />
+        {current.q.imageMissing && !current.q.image && !current.q.images?.length && !current.q.optionImages?.some(Boolean) && (
+          <p className="rounded-2xl bg-warning/10 px-3 py-2 text-sm font-bold text-warning" role="status">
+            Questo quesito cita una figura che non è stata copiata dal PDF: controllalo in archivio.
+          </p>
         )}
 
         <div className="flex gap-3 px-1 py-2">
@@ -250,7 +305,7 @@ export function QuizRunner({
             const selected = currentAnswer.selected === orig
             const candidate = currentAnswer.candidates.includes(orig)
             const reveal = locked
-            const isCorrect = orig === current.q.correctIndex
+            const isCorrect = orig === effectiveCorrect
             return (
               <li key={orig}>
                 <button
@@ -275,7 +330,17 @@ export function QuizRunner({
                   >
                     {LETTERS[pos]}
                   </span>
-                  <span className="flex-1 text-lg font-bold text-secondary-foreground">{current.q.options[orig]}</span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-2">
+                    <span className="text-lg font-bold text-secondary-foreground">{current.q.options[orig]}</span>
+                    {optionImage(orig) && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={optionImage(orig)!}
+                        alt={`Figura risposta ${LETTERS[pos]}`}
+                        className="max-h-44 w-auto max-w-full self-start rounded-xl bg-white object-contain p-1"
+                      />
+                    )}
+                  </span>
                   {reveal && isCorrect && <Check className="size-5 text-success" aria-label="Corretta" />}
                   {reveal && selected && !isCorrect && <X className="size-5 text-destructive" aria-label="Errata" />}
                 </button>
@@ -284,7 +349,41 @@ export function QuizRunner({
           })}
         </ul>
 
-        {locked && current.q.explanation && (
+
+        {devMode && (
+          <section className="rounded-2xl border border-dashed border-primary/60 bg-card p-4" aria-label="Modalità sviluppatore">
+            <p className="mb-1 flex items-center gap-2 text-sm font-black text-accent-foreground">
+              <Code2 className="size-4" aria-hidden /> Sviluppatore · risposta corretta: {LETTERS[current.sq.optionOrder.indexOf(effectiveCorrect)] ?? "?"}
+            </p>
+            <p className="mb-3 text-xs text-muted-foreground">Tocca la lettera giusta per correggere la risposta di questo quesito: viene salvata in archivio e vale anche per la correzione di questa prova.</p>
+            <div className="flex gap-2">
+              {current.sq.optionOrder.map((orig, pos) => (
+                <button
+                  key={orig}
+                  type="button"
+                  onClick={() => {
+                    setFixedCorrect((prev) => ({ ...prev, [current.q.id]: orig }))
+                    onFixAnswer?.(current.q, orig)
+                  }}
+                  className={cn("flex-1 rounded-xl py-3 font-black", orig === effectiveCorrect ? "bg-primary text-primary-foreground" : "bg-muted text-secondary-foreground")}
+                >
+                  {LETTERS[pos]}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 flex gap-2">
+              {[1, 5, 10].map((m) => (
+                <button key={m} type="button"
+                  onClick={() => { elapsedRef.current = Math.max(0, elapsedRef.current - m * 60_000); setElapsed(elapsedRef.current) }}
+                  className="flex-1 rounded-xl bg-muted py-3 font-black text-secondary-foreground">
+                  +{m} min
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {(locked || devMode) && current.q.explanation && (
           <div className="rounded-2xl bg-card p-4">
             <p className="mb-1 text-xs font-extrabold uppercase tracking-widest text-muted-foreground">Spiegazione</p>
             <p className="text-secondary-foreground">{current.q.explanation}</p>
@@ -362,12 +461,12 @@ export function QuizRunner({
       {paused && (
         <Overlay label="Simulazione in pausa">
           <div className="flex flex-col items-center text-center">
-            <span className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-[#171a3a]">
+            <span className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-secondary">
               <Pause className="size-8" fill="currentColor" aria-hidden />
             </span>
             <h2 className="text-2xl font-black text-secondary-foreground">Simulazione in pausa</h2>
             <p className="mt-1 text-muted-foreground">Il cronometro è fermo. Riprendi quando sei pronto a continuare.</p>
-            <p className="my-5 text-4xl font-black tabular-nums text-[#8ea2e8]">
+            <p className="my-5 text-4xl font-black tabular-nums text-accent-foreground">
               {formatDuration(remaining ?? elapsed)}
             </p>
             <button

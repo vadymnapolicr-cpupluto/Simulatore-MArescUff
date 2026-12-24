@@ -2,6 +2,7 @@ import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import { Nunito } from 'next/font/google'
 import './globals.css'
+import { SwRegister } from '@/components/sw-register'
 
 const nunito = Nunito({ subsets: ['latin'], variable: '--font-nunito', weight: ['400', '600', '700', '800', '900'] })
 
@@ -23,7 +24,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   colorScheme: 'dark',
-  themeColor: '#14171d',
+  themeColor: '#0a1120',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
@@ -39,6 +40,7 @@ export default function RootLayout({
   return (
     <html lang="it" className={nunito.variable}>
       <body className="antialiased">
+        <SwRegister />
         {children}
         {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>

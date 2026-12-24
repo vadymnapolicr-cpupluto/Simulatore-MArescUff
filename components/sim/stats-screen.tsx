@@ -1,7 +1,7 @@
 "use client"
 
 import { BarChart3, Clock, History, Trash2, TrendingUp } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { formatDuration } from "@/lib/quiz/engine"
 import { SUBJECTS } from "@/lib/quiz/subjects"
 import type { Attempt } from "@/lib/quiz/types"
@@ -15,13 +15,26 @@ export function StatsScreen({
   attempts,
   onBack,
   onReset,
+  onOpenAttempt,
 }: {
   attempts: Attempt[]
   onBack: () => void
   onReset: () => void
+  onOpenAttempt?: (a: Attempt) => void
 }) {
   const [range, setRange] = useState<Range>("mese")
   const [confirmReset, setConfirmReset] = useState(false)
+  const [pinOpen, setPinOpen] = useState(false)
+  const [pinValue, setPinValue] = useState("")
+  const [pinOld, setPinOld] = useState("")
+  const [pinConfirm, setPinConfirm] = useState("")
+  const [pinMsg, setPinMsg] = useState("")
+  const tapsRef = useRef<{ n: number; t: number }>({ n: 0, t: 0 })
+  const onMediaTap = () => {
+    const now = Date.now()
+    tapsRef.current = now - tapsRef.current.t > 2500 ? { n: 1, t: now } : { n: tapsRef.current.n + 1, t: now }
+    if (tapsRef.current.n >= 5) { tapsRef.current = { n: 0, t: 0 }; setPinValue(""); setPinOld(""); setPinConfirm(""); setPinMsg(""); setPinOpen(true) }
+  }
 
   const filtered = useMemo(() => {
     const now = Date.now()
@@ -54,7 +67,7 @@ export function StatsScreen({
   const chart = filtered.slice(-20)
 
   return (
-    <div className="min-h-dvh pb-10">
+    <div className="min-h-dvh pb-28">
       <TopBar title="Statistiche" onBack={onBack} />
       <main className="mx-auto flex max-w-lg flex-col gap-4 px-3 pt-4">
         <Segmented
@@ -70,7 +83,7 @@ export function StatsScreen({
 
         <div className="grid grid-cols-2 gap-3">
           <Kpi label="Prove" value={String(filtered.length)} />
-          <Kpi label="Media" value={`${Math.round(avgPct)}%`} />
+          <div onClick={onMediaTap} className="select-none"><Kpi label="Media" value={`${Math.round(avgPct)}%`} /></div>
           <Kpi label="Superate" value={`${Math.round(passRate)}%`} />
           <Kpi
             label="Miglioramento"
@@ -140,7 +153,7 @@ export function StatsScreen({
           ) : (
             <ul className="flex flex-col divide-y divide-border">
               {[...filtered].reverse().map((a) => (
-                <li key={a.id} className="flex items-center justify-between gap-3 py-3">
+                <li key={a.id} onClick={() => onOpenAttempt?.(a)} className="flex cursor-pointer items-center justify-between gap-3 py-3">
                   <div className="min-w-0">
                     <p className="truncate font-extrabold">{a.name}</p>
                     <p className="text-xs text-muted-foreground">
@@ -189,6 +202,32 @@ export function StatsScreen({
           </button>
         )}
       </main>
+      {pinOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" role="dialog" aria-modal="true">
+          <div className="w-full max-w-sm rounded-3xl bg-background p-6">
+            <p className="text-lg font-black">Cambia PIN</p>
+            {([["PIN attuale", pinOld, setPinOld], ["Nuovo PIN", pinValue, setPinValue], ["Ripeti nuovo PIN", pinConfirm, setPinConfirm]] as const).map(([label, val, set]) => (
+              <input key={label} value={val} aria-label={label}
+                onChange={(e) => set(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                inputMode="numeric" type="password" placeholder={label}
+                className="mt-3 w-full rounded-2xl bg-secondary px-4 py-3 text-center text-xl font-black tracking-[0.3em] outline-none" />
+            ))}
+            {pinMsg && <p className="mt-2 text-sm font-bold text-primary">{pinMsg}</p>}
+            <div className="mt-5 flex gap-3">
+              <button type="button" onClick={() => setPinOpen(false)} className="flex-1 rounded-full bg-secondary py-3 font-black">Annulla</button>
+              <button type="button" onClick={() => {
+                const current = (localStorage.getItem("gdf-dev-pin-v2") ? localStorage.getItem("gdf-dev-pin") : "13593")
+                if (pinOld !== current) { setPinMsg("PIN attuale errato"); return }
+                if (pinValue.length !== 5) { setPinMsg("Il PIN deve essere di 5 numeri"); return }
+                if (pinValue !== pinConfirm) { setPinMsg("I due nuovi PIN non coincidono"); return }
+                localStorage.setItem("gdf-dev-pin", pinValue); localStorage.setItem("gdf-dev-pin-v2", "1")
+                setPinMsg("PIN impostato ✓")
+                setTimeout(() => setPinOpen(false), 700)
+              }} className="flex-1 rounded-full bg-primary py-3 font-black text-primary-foreground">Conferma</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

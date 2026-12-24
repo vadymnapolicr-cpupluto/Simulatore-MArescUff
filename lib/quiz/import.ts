@@ -1,3 +1,4 @@
+import { normalizeQuestionCode, parseQuestionCode } from "./codes"
 import { SUBJECTS } from "./subjects"
 import type { Difficulty, Question, SubjectId } from "./types"
 
@@ -13,6 +14,7 @@ const SUBJECT_ALIASES: Record<string, SubjectId> = {
   inglese: "inglese",
   english: "inglese",
   informatica: "informatica",
+  geografia: "geografia",
 }
 
 function toSubject(raw: unknown): SubjectId | null {
@@ -24,9 +26,44 @@ function toSubject(raw: unknown): SubjectId | null {
 }
 
 function toDifficulty(raw: unknown): Difficulty {
-  if (typeof raw === "string" && /diff|hard|3/i.test(raw)) return "difficile"
+  // Solo "facile" o "difficile": ciò che tende a medio è "facile".
+  if (typeof raw === "string" && /^(difficile|hard|3)$/i.test(raw.trim())) return "difficile"
   if (raw === 3) return "difficile"
   return "facile"
+}
+
+function toImages(o: Record<string, unknown>): string[] {
+  const raw = [o.immagini, o.images, o.immagine, o.image]
+  const out: string[] = []
+  for (const value of raw) {
+    const list = Array.isArray(value) ? value : [value]
+    for (const item of list) {
+      if (typeof item === "string" && /^(data:image\/|https?:\/\/)/.test(item.trim())) {
+        const src = item.trim()
+        if (!out.includes(src)) out.push(src)
+      }
+    }
+  }
+  return out
+}
+
+function toOptionImages(o: Record<string, unknown>, count: number): (string | null)[] | undefined {
+  const raw = o.immaginiRisposte ?? o.optionImages ?? o.immaginiOpzioni
+  if (!Array.isArray(raw)) return undefined
+  const out = Array.from({ length: count }, (_, i) => {
+    const v = raw[i]
+    return typeof v === "string" && /^(data:image\/|https?:\/\/)/.test(v.trim()) ? v.trim() : null
+  })
+  return out.some(Boolean) ? out : undefined
+}
+
+function toTimestamp(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw
+  if (typeof raw === "string" && raw.trim()) {
+    const ts = Date.parse(raw)
+    if (Number.isFinite(ts)) return ts
+  }
+  return undefined
 }
 
 function hash(s: string) {
@@ -69,7 +106,8 @@ function parseJson(input: string): ImportResult {
 
   const questions: Question[] = []
   const errors: string[] = []
-  const currentBatchId = `batch-import-${Date.now()}`
+  const importTs = Date.now()
+  const currentBatchId = `batch-import-${importTs}`
 
   list.forEach((item, i) => {
     if (!item || typeof item !== "object") {
@@ -85,7 +123,10 @@ function parseJson(input: string): ImportResult {
       errors.push(`#${i + 1}: materia mancante o non riconosciuta.`)
       return
     }
-    if (!text) {
+    // Quesiti solo-figura: il testo può essere vuoto se c'è la figura.
+    const hasFigure = Boolean(o.immagine ?? o.image ?? (Array.isArray(o.immagini) && o.immagini.length) ?? (Array.isArray(o.images) && o.images.length))
+    const finalText = text || (hasFigure ? "Osserva la figura e scegli la risposta corretta." : "")
+    if (!finalText) {
       errors.push(`#${i + 1}: testo della domanda mancante.`)
       return
     }
@@ -110,10 +151,19 @@ function parseJson(input: string): ImportResult {
       }
     }
 
-    const code = ((o.code ?? o.codice) as string | undefined)?.trim().toUpperCase()
-    const id = (o.id as string | undefined)?.trim() || (code ? `q-${code.toLowerCase()}` : `imp-${hash(subject + text)}`)
-    const num = typeof o.number === "number" ? o.number : typeof o.numero === "number" ? o.numero : undefined
+    // Codice sempre nella sintassi U02N01 (lettera, numero PDF 00, N, numero
+    // quesito 00), anche se il JSON lo scrive come "u2n1".
+    const code = normalizeQuestionCode(((o.code ?? o.codice) as string | undefined)?.trim()) ?? undefined
+    const parsedCode = code ? parseQuestionCode(code) : null
+    const id = code ? `q-${code.toLowerCase()}` : (o.id as string | undefined)?.trim() || `imp-${hash(subject + text)}`
+    const num =
+      typeof o.number === "number"
+        ? o.number
+        : typeof o.numero === "number"
+          ? o.numero
+          : parsedCode?.questionNumber
     const page = typeof o.page === "number" ? o.page : typeof o.pagina === "number" ? o.pagina : undefined
+    const images = toImages(o)
 
     questions.push({
       id,
@@ -121,17 +171,21 @@ function parseJson(input: string): ImportResult {
       subject,
       difficulty: toDifficulty(o.difficulty ?? o.difficolta),
       topic: ((o.topic ?? o.argomento) as string | undefined)?.trim() || undefined,
-      text,
+      text: finalText,
       options,
       correctIndex,
       explanation: ((o.explanation ?? o.spiegazione) as string | undefined)?.trim() || undefined,
-      image: ((o.image ?? o.immagine) as string | undefined) || undefined,
+      image: images[0],
+      images: images.length ? images : undefined,
+      optionImages: toOptionImages(o, options.length),
       number: num,
       page,
+      qrId: ((o.qrId ?? o.qr) as string | undefined)?.trim().toLowerCase() || undefined,
       sourcePdf: ((o.sourcePdf ?? o.pdf) as string | undefined)?.trim() || undefined,
       sourceName: ((o.sourceName ?? o.prova) as string | undefined)?.trim() || undefined,
       batchId: (o.batchId as string | undefined)?.trim() || currentBatchId,
       source: "manuale",
+      createdAt: toTimestamp(o.createdAt ?? o.importedAt) ?? importTs,
       updatedAt: Date.now(),
     })
   })
@@ -164,6 +218,7 @@ function parseText(input: string): ImportResult {
       correctIndex,
       explanation,
       batchId: `batch-import-${Date.now()}`,
+      createdAt: Date.now(),
       updatedAt: Date.now(),
     })
   })
@@ -181,7 +236,9 @@ export const JSON_EXAMPLE = `{
       "domanda": "Completa la serie: 1, 1, 2, 3, 5, ...",
       "risposte": ["7", "8", "9", "6"],
       "corretta": "B",
-      "spiegazione": "Successione di Fibonacci."
+      "spiegazione": "Successione di Fibonacci.",
+      "batchId": "batch-import-1792756055236",
+      "immagine": null
     }
   ]
 }`

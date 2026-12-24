@@ -36,26 +36,26 @@
 
 :root {
   color-scheme: dark;
-  --background: #14171d;
-  --foreground: #f2f4f8;
-  --card: #2e3240;
-  --card-foreground: #f2f4f8;
-  --popover: #2e3240;
-  --popover-foreground: #f2f4f8;
-  --primary: #4cb563;
+  --background: #0a1120;
+  --foreground: #e8eef7;
+  --card: #14213a;
+  --card-foreground: #e8eef7;
+  --popover: #14213a;
+  --popover-foreground: #e8eef7;
+  --primary: #2e6db4;
   --primary-foreground: #ffffff;
-  --secondary: #23262f;
-  --secondary-foreground: #c9d1e6;
-  --muted: #3a3f4f;
-  --muted-foreground: #9aa3bd;
-  --accent: #2f4a3a;
-  --accent-foreground: #6fd487;
-  --destructive: #ef5350;
-  --warning: #f5a524;
-  --success: #4cb563;
-  --border: #3d4253;
-  --input: #3d4253;
-  --ring: #4cb563;
+  --secondary: #101b30;
+  --secondary-foreground: #c3d2e8;
+  --muted: #1c2c47;
+  --muted-foreground: #8fa3bf;
+  --accent: #1a3355;
+  --accent-foreground: #9fc3ea;
+  --destructive: #c65b63;
+  --warning: #c99a4a;
+  --success: #4a9e8f;
+  --border: #24365a;
+  --input: #24365a;
+  --ring: #2e6db4;
   --radius: 0.875rem;
 }
 
@@ -63,9 +63,21 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+  }
   body {
     @apply bg-background text-foreground font-sans;
     -webkit-tap-highlight-color: transparent;
+    touch-action: pan-y;
+    position: relative;
+  }
+  img,
+  pre {
+    max-width: 100%;
   }
   input[type='number']::-webkit-inner-spin-button,
   input[type='number']::-webkit-outer-spin-button {

@@ -13,7 +13,19 @@ function openDb() {
         if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv")
         if (!db.objectStoreNames.contains("files")) db.createObjectStore("files")
       }
-      req.onsuccess = () => resolve(req.result)
+      req.onsuccess = () => {
+        const db = req.result
+        // Se il browser chiude la connessione (es. aggiornamento del sito),
+        // la prossima operazione deve riaprirla invece di fallire.
+        db.onclose = () => {
+          dbPromise = null
+        }
+        db.onversionchange = () => {
+          db.close()
+          dbPromise = null
+        }
+        resolve(db)
+      }
       req.onerror = () => {
         dbPromise = null
         reject(req.error)
@@ -23,17 +35,29 @@ function openDb() {
   return dbPromise
 }
 
-function run<T>(store: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
-  return openDb().then(
-    (db) =>
-      new Promise<T>((resolve, reject) => {
-        const tx = db.transaction(store, mode)
-        const req = fn(tx.objectStore(store))
-        tx.oncomplete = () => resolve(req.result as T)
-        tx.onerror = () => reject(tx.error)
-        tx.onabort = () => reject(tx.error)
-      }),
-  )
+async function run<T>(
+  store: StoreName,
+  mode: IDBTransactionMode,
+  fn: (s: IDBObjectStore) => IDBRequest,
+  retry = true,
+): Promise<T> {
+  const db = await openDb()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(store, mode)
+      const req = fn(tx.objectStore(store))
+      tx.oncomplete = () => resolve(req.result as T)
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } catch (e) {
+    // "The database connection is closing": riapri e riprova una volta.
+    if (retry && e instanceof DOMException && e.name === "InvalidStateError") {
+      dbPromise = null
+      return run(store, mode, fn, false)
+    }
+    throw e
+  }
 }
 
 export const idbGet = <T>(store: StoreName, key: string) =>

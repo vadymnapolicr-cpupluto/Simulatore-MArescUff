@@ -52,3 +52,26 @@ export function classifySequence(items: { text: string; options: string[] }[]): 
     return best?.[0] ?? g ?? "logica"
   })
 }
+
+/**
+ * Nei libretti ufficiali da 100 quesiti le materie sono a blocchi:
+ * 1-10 Informatica, 11-20 Civica, 21-30 Storia, 31-55 Italiano,
+ * 56-65 Inglese, 66-100 Logica (distribuzione ufficiale 10/10/10/25/10/35).
+ */
+export function subjectByOfficialBlock(number: number, letter?: string): SubjectId | null {
+  if (letter === "A") {
+    if (number >= 1 && number <= 10) return "civica"
+    if (number >= 11 && number <= 20) return "geografia"
+    if (number >= 21 && number <= 30) return "storia"
+    if (number >= 31 && number <= 55) return "italiano"
+    if (number >= 56 && number <= 90) return "logica"
+    return null
+  }
+  if (number >= 1 && number <= 10) return "informatica"
+  if (number >= 11 && number <= 20) return "civica"
+  if (number >= 21 && number <= 30) return "storia"
+  if (number >= 31 && number <= 55) return "italiano"
+  if (number >= 56 && number <= 65) return "inglese"
+  if (number >= 66 && number <= 100) return "logica"
+  return null
+}

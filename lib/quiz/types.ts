@@ -5,6 +5,7 @@ export type SubjectId =
   | "civica"
   | "inglese"
   | "informatica"
+  | "geografia"
 
 export type Difficulty = "facile" | "difficile"
 
@@ -14,6 +15,8 @@ export interface Question {
   id: string
   /** Codice ufficiale/univoco del quesito (es. M05N67) */
   code?: string
+  /** UUID del QR code stampato accanto al quesito (chiave nella banca dati). */
+  qrId?: string
   subject: SubjectId
   topic?: string
   difficulty: Difficulty
@@ -21,7 +24,16 @@ export interface Question {
   options: string[]
   correctIndex: number
   explanation?: string
+  /** Prima figura copiata dal PDF (data URL). Mantenuta per compatibilità. */
   image?: string
+  /** Tutte le figure copiate dal PDF, in ordine di lettura. */
+  images?: string[]
+  /**
+   * Immagine della singola risposta, allineata a `options`:
+   * optionImages[0] è la figura della risposta A, [1] della B, ecc.
+   * `null` quando quella risposta non ha una figura propria.
+   */
+  optionImages?: (string | null)[]
   /** Simulation (PDF) this question was extracted from. */
   simulationId?: string
   /** ID del blocco di importazione per consentire l'eliminazione per ultima aggiunta */
@@ -41,7 +53,17 @@ export interface Question {
   sourceName?: string
   /** Edited by hand in the archive: re-imports won't overwrite it. */
   edited?: boolean
+  /** Quando il quesito è stato aggiunto all'archivio (importazione). */
+  createdAt?: number
   updatedAt?: number
+}
+
+/** Figure di un quesito, senza duplicati, dalla più recente struttura alla vecchia. */
+export function questionImages(q: Pick<Question, "image" | "images">): string[] {
+  const all = [...(q.images ?? []), ...(q.image ? [q.image] : [])].filter(
+    (src): src is string => typeof src === "string" && src.length > 0,
+  )
+  return [...new Set(all)]
 }
 
 /** correctIndex = -1 means the solution is not known yet. */

@@ -91,7 +91,7 @@ export function Segmented<T extends string>({
             aria-checked={active}
             onClick={() => onChange(o.value)}
             className={cn(
-              "flex-1 rounded-xl px-2 py-2.5 text-sm font-extrabold transition-colors",
+              "flex-1 truncate whitespace-nowrap rounded-xl px-1 py-2.5 text-xs font-extrabold transition-colors",
               active ? "bg-muted text-accent-foreground shadow" : "text-secondary-foreground/70",
             )}
           >

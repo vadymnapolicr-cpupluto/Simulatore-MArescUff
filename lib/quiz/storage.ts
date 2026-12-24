@@ -128,7 +128,20 @@ export const loadSettings = async (): Promise<AiSettings> => {
 export const upsertQuestions = (qs: Question[]) =>
   updateQuestions((prev) => {
     const map = new Map(prev.map((q) => [q.id, q]))
-    for (const q of qs) map.set(q.id, { ...map.get(q.id), ...q })
+    const now = Date.now()
+    for (const q of qs) {
+      const old = map.get(q.id)
+      map.set(q.id, {
+        ...old,
+        ...q,
+        // La data di aggiunta è quella della prima importazione: le
+        // re-importazioni e le modifiche non la spostano.
+        createdAt: old?.createdAt ?? q.createdAt ?? now,
+        image: q.image ?? old?.image,
+        images: q.images?.length ? q.images : old?.images,
+        optionImages: q.optionImages?.some(Boolean) ? q.optionImages : old?.optionImages,
+      })
+    }
     return [...map.values()]
   })
 

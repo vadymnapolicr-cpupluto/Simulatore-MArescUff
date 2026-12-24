@@ -41,13 +41,13 @@ export function ResultsScreen({
   )
 
   return (
-    <div className="min-h-dvh pb-10">
+    <div className="min-h-dvh pb-28">
       <TopBar title="Risultato" onBack={onHome} />
       <main className="mx-auto flex max-w-lg flex-col gap-4 px-3 pt-4">
         <section
           className={cn(
             "relative overflow-hidden rounded-3xl p-6",
-            passed ? "bg-primary text-primary-foreground" : "bg-[#5a2e33] text-foreground",
+            passed ? "bg-primary text-primary-foreground" : "bg-[#3a2438] text-foreground",
           )}
         >
           <p className="text-sm font-extrabold uppercase tracking-widest opacity-80">{attempt.name}</p>
@@ -108,8 +108,8 @@ export function ResultsScreen({
             value={filter}
             onChange={setFilter}
             options={[
-              { value: "errate", label: "Errate/saltate" },
-              { value: "dubbi", label: "In dubbio" },
+              { value: "errate", label: "Errate" },
+              { value: "dubbi", label: "Dubbi" },
               { value: "tutte", label: "Tutte" },
             ]}
           />
@@ -124,7 +124,7 @@ export function ResultsScreen({
                 <li key={r.questionId} className="rounded-2xl bg-secondary p-4">
                   <p className="mb-2 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
                     {SUBJECT_LABEL[q.subject]} · {q.difficulty}
-                    {r.doubt && <Flag className="size-3.5 text-warning" aria-label="In dubbio" />}
+                    {r.doubt && <Flag className="size-3.5 text-warning" aria-label="Dubbi" />}
                   </p>
                   <p className="font-bold">{q.text}</p>
                   <p className="mt-2 text-sm">

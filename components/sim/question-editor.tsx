@@ -1,14 +1,16 @@
 "use client"
 
-import { ExternalLink, Loader2, Plus, Sparkles, Trash2, X } from "lucide-react"
+import { ExternalLink, ImagePlus, Loader2, Plus, Sparkles, Trash2, X } from "lucide-react"
 import { useState } from "react"
+import { normalizeQuestionCode } from "@/lib/quiz/codes"
 import { openSimPdfInTab } from "@/lib/quiz/pipeline"
 import { DEFAULT_SETTINGS } from "@/lib/quiz/prompts"
 import { useSettings } from "@/lib/quiz/storage"
 import { SUBJECTS } from "@/lib/quiz/subjects"
-import type { Question, Simulation } from "@/lib/quiz/types"
+import { questionImages, type Question, type Simulation } from "@/lib/quiz/types"
 import { cn } from "@/lib/utils"
 import { PrimaryButton, Segmented } from "./primitives"
+import { QuestionImages } from "./question-images"
 
 const LETTERS = "ABCDEFGH"
 
@@ -18,7 +20,11 @@ export function QuestionInfo({ q, sim }: { q: Question; sim?: Simulation }) {
   if (q.sourcePdf) rows.push(["PDF", q.sourcePdf])
   if (q.sourceName ?? sim?.name) rows.push(["Prova", (q.sourceName ?? sim?.name)!])
   if (q.page) rows.push(["Pagina", String(q.page)])
-  if (q.number) rows.push(["Numero", String(q.number)])
+  if (q.number) rows.push(["Numero", String(q.number).padStart(2, "0")])
+  if (q.createdAt) rows.push(["Aggiunta", new Date(q.createdAt).toLocaleDateString("it-IT")])
+  if (questionImages(q).length) rows.push(["Figura", "Copiata dal PDF"])
+  const optionFigureCount = q.optionImages?.filter(Boolean).length ?? 0
+  if (optionFigureCount) rows.push(["Figure risposte", `${optionFigureCount} singole`])
   if (q.edited) rows.push(["Modificata", "Sì, a mano"])
 
   return (
@@ -61,6 +67,7 @@ export function QuestionEditor({
   const removeOption = (i: number) =>
     set({
       options: draft.options.filter((_, j) => j !== i),
+      optionImages: draft.optionImages?.filter((_, j) => j !== i),
       correctIndex: draft.correctIndex === i ? -1 : draft.correctIndex > i ? draft.correctIndex - 1 : draft.correctIndex,
     })
 
@@ -185,19 +192,72 @@ export function QuestionEditor({
         />
       </label>
 
-      {draft.image && (
-        <div className="relative">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={draft.image} alt="Figura della domanda" className="mx-auto max-h-48 rounded-xl bg-white" />
-          <button
-            type="button"
-            onClick={() => set({ image: undefined })}
-            className="absolute right-1 top-1 rounded-full bg-background/90 px-2 py-1 text-xs font-bold text-destructive"
-          >
-            Rimuovi figura
-          </button>
-        </div>
-      )}
+      <div className="flex flex-col gap-2 rounded-2xl border border-border bg-secondary/60 p-3">
+        <span className="text-sm font-bold">Figura del quesito</span>
+        {questionImages(draft).length ? (
+          <>
+            <QuestionImages question={draft} imgClassName="max-h-56" />
+            <button
+              type="button"
+              onClick={() => set({ image: undefined, images: undefined, imageMissing: false })}
+              className="self-center rounded-full bg-background px-3 py-1.5 text-xs font-bold text-destructive"
+            >
+              Rimuovi figura
+            </button>
+          </>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Nessuna figura. Se il quesito la richiede, caricala o incollala qui: verrà salvata con il quesito ed
+            esportata nel JSON.
+          </p>
+        )}
+        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-background px-3 py-2.5 text-xs font-black">
+          <ImagePlus className="size-4" aria-hidden />
+          {questionImages(draft).length ? "Sostituisci figura" : "Carica figura"}
+          <input
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ""
+              if (!file) return
+              const reader = new FileReader()
+              reader.onload = () => {
+                const src = String(reader.result ?? "")
+                if (src.startsWith("data:image/")) set({ image: src, images: [src], imageMissing: false })
+              }
+              reader.readAsDataURL(file)
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="rounded-xl bg-background px-3 py-2.5 text-xs font-black"
+          onClick={async () => {
+            try {
+              const items = await navigator.clipboard.read()
+              for (const item of items) {
+                const type = item.types.find((t) => t.startsWith("image/"))
+                if (!type) continue
+                const blob = await item.getType(type)
+                const reader = new FileReader()
+                reader.onload = () => {
+                  const src = String(reader.result ?? "")
+                  if (src.startsWith("data:image/")) set({ image: src, images: [src], imageMissing: false })
+                }
+                reader.readAsDataURL(blob)
+                return
+              }
+              alert("Negli appunti non c'è un'immagine da incollare.")
+            } catch {
+              alert("Incolla non disponibile: usa “Carica figura”.")
+            }
+          }}
+        >
+          Incolla figura dagli appunti
+        </button>
+      </div>
 
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-sm font-bold">Risposte (seleziona la corretta)</legend>
@@ -219,6 +279,40 @@ export function QuestionEditor({
               aria-label={`Risposta ${LETTERS[i]}`}
               className="min-w-0 flex-1 rounded-xl border border-border bg-secondary px-3 py-2 text-sm outline-none focus:border-primary"
             />
+            {draft.optionImages?.[i] && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={draft.optionImages[i]!}
+                alt={`Figura risposta ${LETTERS[i]}`}
+                className="h-14 w-auto max-w-28 shrink-0 rounded-lg bg-white object-contain p-0.5"
+              />
+            )}
+            <label
+              className="flex size-8 shrink-0 cursor-pointer items-center justify-center text-primary"
+              aria-label={`Carica immagine risposta ${LETTERS[i]}`}
+              title={`Immagine risposta ${LETTERS[i]}`}
+            >
+              <ImagePlus className="size-4" aria-hidden />
+              <input
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ""
+                  if (!file) return
+                  const reader = new FileReader()
+                  reader.onload = () => {
+                    const src = String(reader.result ?? "")
+                    if (!src.startsWith("data:image/")) return
+                    const next = draft.options.map((_, j) => draft.optionImages?.[j] ?? null)
+                    next[i] = src
+                    set({ optionImages: next })
+                  }
+                  reader.readAsDataURL(file)
+                }}
+              />
+            </label>
             <button
               type="button"
               disabled={draft.options.length <= 2}
@@ -233,7 +327,7 @@ export function QuestionEditor({
         {draft.options.length < LETTERS.length && (
           <button
             type="button"
-            onClick={() => set({ options: [...draft.options, ""] })}
+            onClick={() => set({ options: [...draft.options, ""], optionImages: draft.optionImages ? [...draft.optionImages, null] : undefined })}
             className="flex items-center justify-center gap-1 rounded-xl bg-secondary py-2 text-sm font-bold"
           >
             <Plus className="size-4" aria-hidden />
@@ -276,7 +370,7 @@ export function QuestionEditor({
           <button
             type="button"
             onClick={() => {
-              if (confirm("Eliminare definitivamente questo quesito dall'archivio?")) onDelete()
+              onDelete()
             }}
             className="flex items-center gap-1 rounded-full bg-secondary px-4 text-xs font-bold text-destructive"
           >
@@ -288,7 +382,14 @@ export function QuestionEditor({
           className="flex-1 py-2 text-sm"
           disabled={!valid}
           onClick={() =>
-            onSave({ ...draft, text: draft.text.trim(), options: draft.options.map((o) => o.trim()), edited: true, updatedAt: Date.now() })
+            onSave({
+              ...draft,
+              code: draft.code ? (normalizeQuestionCode(draft.code) ?? draft.code.toUpperCase()) : undefined,
+              text: draft.text.trim(),
+              options: draft.options.map((o) => o.trim()),
+              edited: true,
+              updatedAt: Date.now(),
+            })
           }
         >
           Salva modifiche

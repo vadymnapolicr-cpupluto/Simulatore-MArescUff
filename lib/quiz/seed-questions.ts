@@ -70,6 +70,7 @@ const RAW: Record<SubjectId, Row[]> = {
     ["difficile", "La memoria RAM è:", ["Permanente", "Volatile", "Di sola lettura", "Esterna"], 1, undefined, "Hardware"],
     ["difficile", "Il numero binario 1010 corrisponde in decimale a:", ["8", "10", "12", "5"], 1, undefined, "Fondamenti"],
   ],
+  geografia: [],
 }
 
 function generateMath(): Question[] {

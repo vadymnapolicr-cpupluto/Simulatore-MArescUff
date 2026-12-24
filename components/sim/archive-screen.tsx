@@ -6,17 +6,31 @@ import {
   FileDown,
   FileJson,
   FileText,
-  Filter,
   Layers,
   Pencil,
   Play,
   RotateCcw,
+  CheckSquare,
+  ImageIcon,
   Search,
   Sparkles,
+  Square,
   Trash2,
   Upload,
 } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
+import {
+  archiveGroups,
+  DATE_PRESETS,
+  formatQuestionDate,
+  hasImage,
+  isSeedQuestion,
+  matchesDatePreset,
+  matchesDateRange,
+  questionDate,
+  type DatePreset,
+} from "@/lib/quiz/archive"
+import { codePrefix } from "@/lib/quiz/codes"
 import { parseQuestions } from "@/lib/quiz/import"
 import { useJobs } from "@/lib/quiz/jobs"
 import { deleteSimulation, downloadSimPdf, exportJson, openSimPdfInTab, runAiSolve } from "@/lib/quiz/pipeline"
@@ -32,7 +46,7 @@ import {
   useSimulations,
 } from "@/lib/quiz/storage"
 import { SUBJECT_SHORT, SUBJECTS } from "@/lib/quiz/subjects"
-import { isSolved, type Question, type Simulation, type SubjectId } from "@/lib/quiz/types"
+import { isSolved, questionImages, type Difficulty, type Question, type Simulation, type SubjectId } from "@/lib/quiz/types"
 import { cn } from "@/lib/utils"
 import { JobLog } from "./job-log"
 import { QuestionEditor } from "./question-editor"
@@ -64,6 +78,14 @@ export function ArchiveScreen({
   const [source, setSource] = useState<string>("tutte")
   const [subject, setSubject] = useState<SubjectId | "tutte">("tutte")
   const [onlyUnsolved, setOnlyUnsolved] = useState(false)
+  const [difficulty, setDifficulty] = useState<Difficulty | "tutte">("tutte")
+  const [codeFilter, setCodeFilter] = useState<string>("tutti")
+  const [dateFrom, setDateFrom] = useState("")
+  const [dateTo, setDateTo] = useState("")
+  const [imageFilter, setImageFilter] = useState<"tutte" | "con-figura" | "senza-figura">("tutte")
+  // Selezione multipla per eliminazione/esportazione in blocco
+  const [selectMode, setSelectMode] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
   const [limit, setLimit] = useState(PAGE)
   const [editing, setEditing] = useState<string | null>(null)
   const [manageOpen, setManageOpen] = useState(false)
@@ -78,17 +100,9 @@ export function ArchiveScreen({
   const simById = useMemo(() => new Map(sims.map((s) => [s.id, s])), [sims])
   const pdfNames = useMemo(() => [...new Set(bank.map((q) => q.sourcePdf).filter((x): x is string => !!x))].sort(), [bank])
 
-  // Rileva codici prefisso presenti (es: M01, M05, A01...)
-  const codePrefixes = useMemo(() => {
-    const set = new Set<string>()
-    for (const q of bank) {
-      if (q.code) {
-        const m = /^([MAU]\d{2})/.exec(q.code)
-        if (m) set.add(m[1])
-      }
-    }
-    return [...set].sort()
-  }, [bank])
+  // Rileva codici prefisso presenti (es: U02, M05, A10...)
+  const groups = useMemo(() => archiveGroups(bank, simById), [bank, simById])
+  const codePrefixes = useMemo(() => groups.byCode.map((g) => g.key), [groups])
 
   // Seleziona il primo codice prefisso se non ancora impostato
   useMemo(() => {
@@ -110,6 +124,11 @@ export function ArchiveScreen({
         if (source === "predefinite" && x.sourcePdf) return false
         if (source !== "tutte" && source !== "predefinite" && x.sourcePdf !== source) return false
         if (subject !== "tutte" && x.subject !== subject) return false
+        if (difficulty !== "tutte" && x.difficulty !== difficulty) return false
+        if (codeFilter !== "tutti" && codePrefix(x.code) !== codeFilter) return false
+        if (imageFilter === "con-figura" && !hasImage(x)) return false
+        if (imageFilter === "senza-figura" && hasImage(x)) return false
+        if (!matchesDateRange(questionDate(x, simById), dateFrom, dateTo)) return false
         if (onlyUnsolved && isSolved(x)) return false
         if (q) {
           const haystack = `${x.code ?? ""} ${x.text} ${x.options.join(" ")} ${x.topic ?? ""} ${x.number ?? ""}`.toLowerCase()
@@ -118,7 +137,7 @@ export function ArchiveScreen({
         return true
       })
       .sort((a, b) => (a.code ?? "").localeCompare(b.code ?? "") || (a.number ?? 0) - (b.number ?? 0))
-  }, [bank, query, source, subject, onlyUnsolved])
+  }, [bank, query, source, subject, onlyUnsolved, difficulty, codeFilter, imageFilter, dateFrom, dateTo, simById])
 
   // Calcolo delle domande da esportare in base al filtro scelto nel modal
   const exportTargetQuestions = useMemo(() => {
@@ -177,10 +196,68 @@ export function ArchiveScreen({
   const questionsOf = (simId: string) =>
     bank.filter((q) => q.simulationId === simId).sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
 
+  /** Eliminazione in blocco: domande importate + predefinite (che non devono ricomparire). */
+  const deleteQuestions = async (toRemove: Question[], label: string) => {
+    if (!toRemove.length) {
+      alert("Nessuna domanda corrisponde alla selezione.")
+      return false
+    }
+    const withImages = toRemove.filter(hasImage).length
+    const codes = [...new Set(toRemove.map((q) => codePrefix(q.code)).filter(Boolean))]
+    const detail = [
+      codes.length ? `Codici: ${codes.slice(0, 8).join(", ")}${codes.length > 8 ? "..." : ""}` : "",
+      withImages ? `${withImages} con figura` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ")
+    if (
+      !confirm(
+        `Eliminare definitivamente ${toRemove.length} domande (${label})?${detail ? `\n${detail}` : ""}\n\nL'operazione non si può annullare. Se vuoi, prima esportale in JSON.`,
+      )
+    )
+      return false
+    const ids = new Set(toRemove.map((q) => q.id))
+    await updateQuestions((prev) => prev.filter((q) => !ids.has(q.id)))
+    const seedIds = toRemove.filter(isSeedQuestion).map((q) => q.id)
+    if (seedIds.length) {
+      await updateDeletedSeedIds((prev) => [...new Set([...prev, ...seedIds])])
+    }
+    setSelected((prev) => new Set([...prev].filter((id) => !ids.has(id))))
+    if (editing && ids.has(editing)) setEditing(null)
+    return true
+  }
+
+  const selectedQuestions = useMemo(() => bank.filter((q) => selected.has(q.id)), [bank, selected])
+
+  const toggleSelected = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+
+  /** Aggiunge alla selezione (senza togliere quelle già scelte) e attiva la modalità selezione. */
+  const selectQuestions = (qs: Question[]) => {
+    setSelectMode(true)
+    setTab("domande")
+    setSelected((prev) => new Set([...prev, ...qs.map((q) => q.id)]))
+  }
+
+  const selectByDatePreset = (preset: DatePreset) =>
+    selectQuestions(bank.filter((q) => matchesDatePreset(questionDate(q, simById), preset)))
+
   const handlePurgeAll = async () => {
-    if (!confirm("ATTENZIONE: Stai per SVUOTARE COMPLETAMENTE L'ARCHIVIO (tutte le domande, sia importate che predefinite verranno rimosse).\n\nConfermi?")) return
+    if (
+      !confirm(
+        `ATTENZIONE: Stai per SVUOTARE COMPLETAMENTE L'ARCHIVIO (${bank.length} domande, importate e predefinite).\n\nConfermi?`,
+      )
+    )
+      return
+    if (!confirm("Ultima conferma: elimino davvero TUTTE le domande dall'archivio?")) return
     await updateQuestions(() => [])
-    await updateDeletedSeedIds(() => SEED_QUESTIONS.map((s) => s.id))
+    await updateDeletedSeedIds(() => SEED_QUESTIONS.map((q) => q.id))
+    setSelected(new Set())
     setManageOpen(false)
   }
 
@@ -194,32 +271,15 @@ export function ArchiveScreen({
       alert("Nessun blocco recente tracciato da eliminare.")
       return
     }
-    const count = bank.filter((q) => q.batchId === lastBatchId).length
-    if (!confirm(`Vuoi eliminare l'ultimo blocco importato (${count} domande)?`)) return
-    await updateQuestions((prev) => prev.filter((q) => q.batchId !== lastBatchId))
-  }
-
-  const handlePurgeByCode = async (prefix: string) => {
-    const toRemove = bank.filter((q) => q.code?.startsWith(prefix))
-    if (!confirm(`Eliminare tutte le ${toRemove.length} domande con codice ${prefix}...?`)) return
-    const ids = new Set(toRemove.map((q) => q.id))
-    await updateQuestions((prev) => prev.filter((q) => !ids.has(q.id)))
-    await updateDeletedSeedIds((prev) => [...new Set([...prev, ...toRemove.filter((q) => q.id.startsWith("seed-") || q.id.startsWith("gen-")).map((q) => q.id)])])
-  }
-
-  const handlePurgeBySubject = async (sub: SubjectId) => {
-    const toRemove = bank.filter((q) => q.subject === sub)
-    if (!confirm(`Eliminare tutte le ${toRemove.length} domande di ${SUBJECT_SHORT[sub]}?`)) return
-    const ids = new Set(toRemove.map((q) => q.id))
-    await updateQuestions((prev) => prev.filter((q) => !ids.has(q.id)))
-    await updateDeletedSeedIds((prev) => [...new Set([...prev, ...toRemove.filter((q) => q.id.startsWith("seed-") || q.id.startsWith("gen-")).map((q) => q.id)])])
+    await deleteQuestions(
+      bank.filter((q) => q.batchId === lastBatchId),
+      "ultima aggiunta in blocco",
+    )
   }
 
   const handleDeleteSingle = async (id: string) => {
-    await updateQuestions((prev) => prev.filter((x) => x.id !== id))
-    if (id.startsWith("seed-") || id.startsWith("gen-")) {
-      await updateDeletedSeedIds((prev) => [...prev, id])
-    }
+    const q = bank.find((x) => x.id === id)
+    if (q) await deleteQuestions([q], q.code ?? "singolo quesito")
     setEditing(null)
   }
 
@@ -420,25 +480,39 @@ export function ArchiveScreen({
           </div>
         )}
 
-        {/* Pannello svuota archivio ed eliminazioni selettive */}
+        {/* Pannello eliminazioni: selezione multipla, per codice, data, materia... */}
         {manageOpen && (
           <div className="flex flex-col gap-3 rounded-3xl border border-destructive/40 bg-card p-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-black text-destructive">Gestione ed Eliminazione Archivio</h3>
+              <h3 className="text-sm font-black text-destructive">Gestione ed eliminazione archivio</h3>
               <button type="button" onClick={() => setManageOpen(false)} className="text-xs font-bold text-muted-foreground">
                 Chiudi
               </button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Elimina tutto l&apos;archivio o cancella selettivamente per blocco, codice o materia.
+              Tocca un gruppo per <strong>selezionarlo</strong> e controllarlo nella lista, oppure usa i filtri qui sotto
+              (codice, data, materia, difficoltà, figura) e poi “Seleziona filtrate”. L’eliminazione chiede sempre conferma
+              con il numero esatto di domande.
             </p>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode(true)
+                setTab("domande")
+                setManageOpen(false)
+              }}
+              className="flex items-center justify-center gap-2 rounded-2xl bg-primary py-3 text-sm font-black text-primary-foreground"
+            >
+              <CheckSquare className="size-4" aria-hidden /> Selezione multipla manuale
+            </button>
 
             <button
               type="button"
               onClick={handlePurgeAll}
               className="flex items-center justify-center gap-2 rounded-2xl bg-destructive py-3 text-sm font-black text-white"
             >
-              <Trash2 className="size-4" /> Svuota archivio totale ({bank.length} domande)
+              <Trash2 className="size-4" aria-hidden /> Elimina tutto l’archivio ({bank.length} domande)
             </button>
 
             {deletedSeeds.length > 0 && (
@@ -447,7 +521,7 @@ export function ArchiveScreen({
                 onClick={handleRestoreSeeds}
                 className="flex items-center justify-center gap-1.5 rounded-xl bg-secondary py-2 text-xs font-bold text-primary"
               >
-                <RotateCcw className="size-3.5" /> Ripristina domande predefinite ({deletedSeeds.length})
+                <RotateCcw className="size-3.5" aria-hidden /> Ripristina domande predefinite ({deletedSeeds.length})
               </button>
             )}
 
@@ -457,45 +531,99 @@ export function ArchiveScreen({
                 onClick={handlePurgeLastBatch}
                 className="flex items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary py-2 text-xs font-bold text-secondary-foreground"
               >
-                <Layers className="size-3.5" /> Elimina ultima aggiunta in blocchi
+                <Layers className="size-3.5" aria-hidden /> Elimina ultima aggiunta in blocco (
+                {bank.filter((q) => q.batchId === lastBatchId).length})
               </button>
             )}
 
-            {codePrefixes.length > 0 && (
-              <div>
-                <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Elimina per codice PDF:
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {codePrefixes.map((pfx) => (
+            <GroupPicker
+              title="Seleziona per codice PDF"
+              groups={groups.byCode}
+              mono
+              onPick={(g) => selectQuestions(bank.filter((q) => g.ids.includes(q.id)))}
+              onDelete={(g) => deleteQuestions(bank.filter((q) => g.ids.includes(q.id)), `codice ${g.label}`)}
+            />
+            <GroupPicker
+              title="Seleziona per data di aggiunta"
+              groups={groups.byDate.slice(0, 12)}
+              onPick={(g) => selectQuestions(bank.filter((q) => g.ids.includes(q.id)))}
+              onDelete={(g) => deleteQuestions(bank.filter((q) => g.ids.includes(q.id)), `aggiunte il ${g.label}`)}
+            />
+            <div>
+              <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                Seleziona per periodo
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {DATE_PRESETS.map((preset) => {
+                  const count = bank.filter((q) => matchesDatePreset(questionDate(q, simById), preset.id)).length
+                  return (
                     <button
-                      key={pfx}
+                      key={preset.id}
                       type="button"
-                      onClick={() => handlePurgeByCode(pfx)}
-                      className="rounded-lg bg-secondary px-2.5 py-1 font-mono text-xs font-bold hover:bg-destructive hover:text-white"
+                      disabled={count === 0}
+                      onClick={() => selectByDatePreset(preset.id)}
+                      className="rounded-lg bg-secondary px-2.5 py-1.5 text-xs font-bold disabled:opacity-40"
                     >
-                      {pfx} ({bank.filter((q) => q.code?.startsWith(pfx)).length})
+                      {preset.label} ({count})
                     </button>
-                  ))}
-                </div>
+                  )
+                })}
               </div>
-            )}
+            </div>
+            <GroupPicker
+              title="Seleziona per PDF di origine"
+              groups={groups.byPdf}
+              onPick={(g) => selectQuestions(bank.filter((q) => g.ids.includes(q.id)))}
+              onDelete={(g) => deleteQuestions(bank.filter((q) => g.ids.includes(q.id)), `PDF ${g.label}`)}
+            />
+            <GroupPicker
+              title="Seleziona per importazione (blocco)"
+              groups={groups.byBatch.slice(0, 8)}
+              onPick={(g) => selectQuestions(bank.filter((q) => g.ids.includes(q.id)))}
+              onDelete={(g) => deleteQuestions(bank.filter((q) => g.ids.includes(q.id)), g.label)}
+            />
 
             <div>
               <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                Elimina per materia:
+                Seleziona per materia
               </span>
               <div className="grid grid-cols-3 gap-1.5 text-xs">
-                {SUBJECTS.map((s) => (
+                {SUBJECTS.map((sub) => (
                   <button
-                    key={s.id}
+                    key={sub.id}
                     type="button"
-                    onClick={() => handlePurgeBySubject(s.id)}
-                    className="rounded-lg bg-secondary p-1.5 text-center font-bold text-muted-foreground hover:bg-destructive hover:text-white"
+                    onClick={() => selectQuestions(bank.filter((q) => q.subject === sub.id))}
+                    className="rounded-lg bg-secondary p-1.5 text-center font-bold text-muted-foreground"
                   >
-                    {s.short} ({bank.filter((q) => q.subject === s.id).length})
+                    {sub.short} ({bank.filter((q) => q.subject === sub.id).length})
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                Altri criteri rapidi
+              </span>
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                <button type="button" onClick={() => selectQuestions(bank.filter((q) => q.difficulty === "facile"))} className="rounded-lg bg-secondary px-2.5 py-1.5 font-bold">
+                  Facili ({bank.filter((q) => q.difficulty === "facile").length})
+                </button>
+                <button type="button" onClick={() => selectQuestions(bank.filter((q) => q.difficulty === "difficile"))} className="rounded-lg bg-secondary px-2.5 py-1.5 font-bold">
+                  Difficili ({bank.filter((q) => q.difficulty === "difficile").length})
+                </button>
+                <button type="button" onClick={() => selectQuestions(bank.filter((q) => !isSolved(q)))} className="rounded-lg bg-secondary px-2.5 py-1.5 font-bold">
+                  Senza soluzione ({bank.filter((q) => !isSolved(q)).length})
+                </button>
+                <button type="button" onClick={() => selectQuestions(bank.filter(hasImage))} className="rounded-lg bg-secondary px-2.5 py-1.5 font-bold">
+                  Con figura ({bank.filter(hasImage).length})
+                </button>
+                <button type="button" onClick={() => selectQuestions(bank.filter((q) => !q.code))} className="rounded-lg bg-secondary px-2.5 py-1.5 font-bold">
+                  Senza codice ({bank.filter((q) => !q.code).length})
+                </button>
+                <button type="button" onClick={() => selectQuestions(bank.filter(isSeedQuestion))} className="rounded-lg bg-secondary px-2.5 py-1.5 font-bold">
+                  Predefinite ({bank.filter(isSeedQuestion).length})
+                </button>
               </div>
             </div>
           </div>
@@ -541,8 +669,8 @@ export function ArchiveScreen({
                   }}
                   className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2.5"
                 >
-                  <option value="tutte">Tutti i PDF</option>
-                  <option value="predefinite">Solo predefinite</option>
+                  <option value="tutte">PDF</option>
+                  <option value="predefinite">Predefinite</option>
                   {pdfNames.map((n) => (
                     <option key={n} value={n}>
                       {n}
@@ -559,7 +687,7 @@ export function ArchiveScreen({
                   }}
                   className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2.5"
                 >
-                  <option value="tutte">Tutte le materie</option>
+                  <option value="tutte">Materie</option>
                   {SUBJECTS.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.short}
@@ -568,12 +696,176 @@ export function ArchiveScreen({
                 </select>
               </div>
 
-              <div className="flex items-center justify-between text-xs">
+              <div className="grid grid-cols-3 gap-2 text-sm">
+                <select
+                  aria-label="Codice PDF"
+                  value={codeFilter}
+                  onChange={(e) => {
+                    setCodeFilter(e.target.value)
+                    setLimit(PAGE)
+                  }}
+                  className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2.5 font-mono"
+                >
+                  <option value="tutti">Codici</option>
+                  {groups.byCode.map((g) => (
+                    <option key={g.key} value={g.key}>
+                      {g.label} ({g.count})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Difficoltà"
+                  value={difficulty}
+                  onChange={(e) => {
+                    setDifficulty(e.target.value as Difficulty | "tutte")
+                    setLimit(PAGE)
+                  }}
+                  className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2.5"
+                >
+                  <option value="tutte">Difficoltà</option>
+                  <option value="facile">Facili</option>
+                  <option value="difficile">Difficili</option>
+                </select>
+                <select
+                  aria-label="Figura"
+                  value={imageFilter}
+                  onChange={(e) => {
+                    setImageFilter(e.target.value as typeof imageFilter)
+                    setLimit(PAGE)
+                  }}
+                  className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2.5"
+                >
+                  <option value="tutte">Figure</option>
+                  <option value="con-figura">Con figura</option>
+                  <option value="senza-figura">Senza figura</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2 text-xs">
+                <label className="flex flex-col gap-1 font-bold text-muted-foreground">
+                  Aggiunte dal
+                  <input
+                    type="date"
+                    value={dateFrom}
+                    max={dateTo || undefined}
+                    onChange={(e) => {
+                      setDateFrom(e.target.value)
+                      setLimit(PAGE)
+                    }}
+                    className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2 text-sm text-foreground"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 font-bold text-muted-foreground">
+                  al
+                  <input
+                    type="date"
+                    value={dateTo}
+                    min={dateFrom || undefined}
+                    onChange={(e) => {
+                      setDateTo(e.target.value)
+                      setLimit(PAGE)
+                    }}
+                    className="min-w-0 rounded-xl border border-border bg-secondary px-2 py-2 text-sm text-foreground"
+                  />
+                </label>
+                {(dateFrom || dateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateFrom("")
+                      setDateTo("")
+                    }}
+                    className="rounded-xl bg-secondary px-3 py-2.5 font-bold"
+                  >
+                    Azzera date
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <label className="flex items-center gap-2 font-semibold">
                   <input type="checkbox" checked={onlyUnsolved} onChange={(e) => setOnlyUnsolved(e.target.checked)} className="size-4 accent-primary" />
                   Solo senza risposta corretta
                 </label>
                 <span className="text-muted-foreground">{filtered.length} risultati</span>
+              </div>
+
+              {/* Barra selezione multipla */}
+              <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={selectMode}
+                    onClick={() => {
+                      setSelectMode((v) => !v)
+                      if (selectMode) setSelected(new Set())
+                    }}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-black",
+                      selectMode ? "bg-primary text-primary-foreground" : "bg-secondary",
+                    )}
+                  >
+                    {selectMode ? <CheckSquare className="size-4" aria-hidden /> : <Square className="size-4" aria-hidden />}
+                    {selectMode ? "Selezione attiva" : "Seleziona più domande"}
+                  </button>
+                  <span className="text-xs font-bold text-muted-foreground">
+                    {selected.size} selezionate
+                  </span>
+                </div>
+                {selectMode && (
+                  <>
+                    <div className="flex flex-wrap gap-1.5 text-xs font-bold">
+                      <button type="button" onClick={() => selectQuestions(filtered)} className="rounded-lg bg-secondary px-2.5 py-1.5">
+                        Seleziona filtrate ({filtered.length})
+                      </button>
+                      <button type="button" onClick={() => selectQuestions(filtered.slice(0, limit))} className="rounded-lg bg-secondary px-2.5 py-1.5">
+                        Seleziona visibili ({Math.min(limit, filtered.length)})
+                      </button>
+                      <button type="button" onClick={() => selectQuestions(bank)} className="rounded-lg bg-secondary px-2.5 py-1.5">
+                        Seleziona tutte ({bank.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelected((prev) => {
+                            const next = new Set(prev)
+                            for (const q of filtered) {
+                              if (next.has(q.id)) next.delete(q.id)
+                              else next.add(q.id)
+                            }
+                            return next
+                          })
+                        }
+                        className="rounded-lg bg-secondary px-2.5 py-1.5"
+                      >
+                        Inverti filtrate
+                      </button>
+                      <button type="button" onClick={() => setSelected(new Set())} className="rounded-lg bg-secondary px-2.5 py-1.5">
+                        Deseleziona tutto
+                      </button>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={selected.size === 0}
+                        onClick={() => exportJson(selectedQuestions, `quiz-selezionate-${new Date().toISOString().slice(0, 10)}`)}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-secondary py-2.5 text-xs font-black disabled:opacity-40"
+                      >
+                        <Download className="size-4" aria-hidden /> Esporta selezionate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selected.size === 0}
+                        onClick={async () => {
+                          if (await deleteQuestions(selectedQuestions, "selezione multipla")) setSelectMode(false)
+                        }}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-destructive py-2.5 text-xs font-black text-white disabled:opacity-40"
+                      >
+                        <Trash2 className="size-4" aria-hidden /> Elimina selezionate ({selected.size})
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -595,31 +887,65 @@ export function ArchiveScreen({
                   </li>
                 ) : (
                   <li key={q.id}>
-                    <button
-                      type="button"
-                      onClick={() => setEditing(q.id)}
-                      className="flex w-full flex-col gap-1.5 rounded-2xl border border-border bg-card p-3 text-left transition hover:border-primary/50"
+                    <div
+                      className={cn(
+                        "flex w-full items-start gap-2.5 rounded-2xl border bg-card p-3 text-left transition",
+                        selected.has(q.id) ? "border-destructive bg-destructive/5" : "border-border hover:border-primary/50",
+                      )}
                     >
-                      <span className="flex items-center gap-2 text-[11px] font-bold">
-                        {q.code ? (
-                          <span className="rounded-md bg-primary/20 px-2 py-0.5 font-mono font-black text-primary">
-                            {q.code}
-                          </span>
-                        ) : q.number !== undefined ? (
-                          <span className="rounded-full bg-muted px-2 py-0.5 tabular-nums">n. {q.number}</span>
-                        ) : null}
-                        <span className="rounded-full bg-muted px-2 py-0.5">{SUBJECT_SHORT[q.subject]}</span>
-                        <span className="rounded-full bg-muted px-1.5 py-0.5 capitalize">{q.difficulty}</span>
-                        {!isSolved(q) && <span className="rounded-full bg-warning/20 px-2 py-0.5 text-warning">Senza soluzione</span>}
-                        {q.edited && <span className="rounded-full bg-primary/20 px-2 py-0.5 text-primary">Modificata</span>}
-                        <Pencil className="ml-auto size-3.5 text-muted-foreground" aria-hidden />
-                      </span>
-                      <span className="line-clamp-2 text-sm font-semibold">{q.text}</span>
-                      <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
-                        <FileText className="size-3 shrink-0" aria-hidden />
-                        {q.sourcePdf ? `${q.sourcePdf}${q.page ? ` · p. ${q.page}` : ""}` : "Archivio predefinito"}
-                      </span>
-                    </button>
+                      {selectMode && (
+                        <input
+                          type="checkbox"
+                          checked={selected.has(q.id)}
+                          onChange={() => toggleSelected(q.id)}
+                          aria-label={`Seleziona ${q.code ?? q.text}`}
+                          className="mt-1 size-5 shrink-0 accent-destructive"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => (selectMode ? toggleSelected(q.id) : setEditing(q.id))}
+                        aria-pressed={selectMode ? selected.has(q.id) : undefined}
+                        className="flex min-w-0 flex-1 flex-col gap-1.5 text-left"
+                      >
+                        <span className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                          {q.code ? (
+                            <span className="rounded-md bg-primary/20 px-2 py-0.5 font-mono font-black text-primary">{q.code}</span>
+                          ) : q.number !== undefined ? (
+                            <span className="rounded-full bg-muted px-2 py-0.5 tabular-nums">n. {String(q.number).padStart(2, "0")}</span>
+                          ) : null}
+                          <span className="rounded-full bg-muted px-2 py-0.5">{SUBJECT_SHORT[q.subject]}</span>
+                          <span className="rounded-full bg-muted px-1.5 py-0.5 capitalize">{q.difficulty}</span>
+                          {hasImage(q) && (
+                            <span className="flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-primary">
+                              <ImageIcon className="size-3" aria-hidden /> Figura
+                            </span>
+                          )}
+                          {q.imageMissing && !hasImage(q) && (
+                            <span className="rounded-full bg-warning/20 px-2 py-0.5 text-warning">Figura da controllare</span>
+                          )}
+                          {!isSolved(q) && <span className="rounded-full bg-warning/20 px-2 py-0.5 text-warning">Senza soluzione</span>}
+                          {q.edited && <span className="rounded-full bg-primary/20 px-2 py-0.5 text-primary">Modificata</span>}
+                          {!selectMode && <Pencil className="ml-auto size-3.5 text-muted-foreground" aria-hidden />}
+                        </span>
+                        <span className="line-clamp-2 text-sm font-semibold">{q.text}</span>
+                        <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+                          <FileText className="size-3 shrink-0" aria-hidden />
+                          {q.sourcePdf ? `${q.sourcePdf}${q.page ? ` · p. ${q.page}` : ""}` : "Archivio predefinito"}
+                          {" · aggiunta "}
+                          {formatQuestionDate(questionDate(q, simById))}
+                        </span>
+                      </button>
+                      {(questionImages(q)[0] ?? q.optionImages?.find(Boolean)) && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={(questionImages(q)[0] ?? q.optionImages?.find(Boolean))!}
+                          alt=""
+                          aria-hidden
+                          className="size-14 shrink-0 rounded-lg border border-border bg-white object-contain"
+                        />
+                      )}
+                    </div>
                   </li>
                 ),
               )}
@@ -655,6 +981,52 @@ export function ArchiveScreen({
         )}
       </div>
     </main>
+  )
+}
+
+function GroupPicker({
+  title,
+  groups,
+  mono,
+  onPick,
+  onDelete,
+}: {
+  title: string
+  groups: { key: string; label: string; count: number; ids: string[] }[]
+  mono?: boolean
+  onPick: (g: { key: string; label: string; count: number; ids: string[] }) => void
+  onDelete: (g: { key: string; label: string; count: number; ids: string[] }) => void
+}) {
+  if (!groups.length) return null
+  return (
+    <div>
+      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">{title}</span>
+      <div className="flex flex-col gap-1">
+        {groups.map((g) => (
+          <div key={g.key} className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onPick(g)}
+              className={cn(
+                "min-w-0 flex-1 truncate rounded-lg bg-secondary px-2.5 py-1.5 text-left text-xs font-bold",
+                mono && "font-mono",
+              )}
+            >
+              {g.label} <span className="text-muted-foreground">({g.count})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onDelete(g)}
+              aria-label={`Elimina gruppo ${g.label} (${g.count} domande)`}
+              title={`Elimina ${g.count} domande`}
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-destructive"
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }
 
